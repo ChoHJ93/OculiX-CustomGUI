@@ -33,8 +33,8 @@ desktop.ini
 # ── 받는 사람이 넣는 실행 환경 (JDK, OculiX JAR). 저장소에 넣지 않는다 ──
 Runtime/
 
-# ── 시제품용 가상 환경 (PySide6). 편집기 본체는 외부 패키지를 쓰지 않는다 ──
-Tools/Prototypes/.venv/
+# ── 개발용 가상 환경 (PySide6, Tools\MacroEditorQt\requirements.txt) ──
+/.venv/
 
 # ── 실행 파일 배포본 빌드 산출물 (Tools\Build\build-release.ps1) ──
 /build/

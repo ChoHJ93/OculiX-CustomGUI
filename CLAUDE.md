@@ -18,6 +18,13 @@ OculiX 매크로를 작성·테스트·관리한다.
 | `Docs\Macro-Format.md` | 매크로 JSON 형식과 각 노드·기능의 의미 | 매크로 동작을 바꾸거나 새 기능을 설계할 때 |
 | `Docs\Environment.md` | 설치 기록, 실측값, Known Issues, 테스트 결과 | 환경 문제를 진단할 때 |
 | `Docs\OculiX-Guide.md` | OculiX API 사용법 | OculiX API 를 직접 쓸 때 |
+| `Docs\Qt-Migration.md` | **편집기 PySide6 전환 계획과 진행 상황** — 결정 사항, 단계, 테스트 대응표, 위험 | 편집기 화면 코드를 건드리기 전에. 단계가 끝나면 진행 상황 표를 고친다 |
+
+**편집기를 tkinter 에서 PySide6 로 옮기는 중이다** (브랜치 `feature/qt-migration`, 2026-11-10 결정).
+Qt 편집기는 `Tools\MacroEditorQt\` 에서 만들고, 기능이 모두 옮겨지면 tkinter 화면 코드를 지운다.
+그때까지 tkinter 편집기(`Tools\MacroEditor\`)에는 새 기능을 넣지 않는다 — 버그 수정만 하고
+고친 내용은 Qt 쪽에도 반영한다. 아래 "배포 기준"의 "외부 패키지 없이 돈다"는 tkinter 편집기에
+적용되고, Qt 편집기는 PySide6 하나만 쓴다 (`Tools\MacroEditorQt\requirements.txt`, 버전 고정).
 
 파일 책임·실행 흐름·노드 추가 절차가 바뀌면 같은 작업 안에서 `Docs\Architecture.md` 도 고친다.
 

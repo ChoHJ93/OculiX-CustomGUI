@@ -16,6 +16,8 @@ description: 이 프로젝트의 테스트(selftest, guitest, scaletest, graphte
 | `scale_runtime.py`, `Transform` | `selftest` → `scaletest` |
 | `schema.py`, `model.py`, `history.py`, `paths.py`, `envcheck.py` | `selftest` → `guitest` |
 | 편집기 UI (`macro_editor.py`, `node_canvas.py`, `docking.py`, `widgets.py` …) | `guitest` (+ 눈으로 확인은 `editor-ui-check` skill) |
+| Qt 편집기 (`Tools\MacroEditorQt\*`) | `qttest` — **`.venv` 의 Python 으로** 돌린다: `.venv\Scripts\python.exe Tools\MacroEditorQt\qttest.py`. 창을 띄우지 않고 입력도 보내지 않는다. 끝줄 `QTTEST_OK` |
+| 두 편집기가 함께 쓰는 모듈 (`schema`, `model`, `history`, `paths`, `runner`, `settings` …) | `selftest` → `guitest` → `qttest` |
 
 ```powershell
 python Tools\MacroEditor\selftest.py     # 즉시 끝난다. GUI 없음

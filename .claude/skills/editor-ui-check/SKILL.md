@@ -8,7 +8,27 @@ description: 매크로 편집기(tkinter)의 화면을 실제로 띄워 창만 �
 `guitest.py` 는 위젯을 만들 수 있는지만 본다. 글자가 잘리거나 패널이 구석으로 밀리는 것은
 잡지 못한다. UI 를 고쳤으면 한 번은 눈으로 본다.
 
-## 캡처
+편집기는 두 벌이다 (`Docs\Qt-Migration.md`). 고친 쪽에 맞는 방법을 쓴다.
+
+## Qt 편집기 (`Tools\MacroEditorQt`) 캡처
+
+Qt 편집기는 스스로 찍는다. 아래 캡처 스크립트(`capture-editor.ps1`)는 쓰지 않는다.
+
+```powershell
+$env:OCULIX_EDITOR_SETTINGS = "<scratchpad>\layout.json"     # 사용자의 layout.json 을 건드리지 않는다
+.venv\Scripts\python.exe Tools\MacroEditorQt\app.py --shot <scratchpad>\editor.png
+Remove-Item Env:OCULIX_EDITOR_SETTINGS
+```
+
+* 포커스를 가져가지 않고(`WA_ShowWithoutActivating`), 다른 창이 찍히지 않고, 저장한 뒤 스스로 끝난다.
+* 창이 늦게 채워지면 `--shot-delay <ms>` 를 늘린다 (기본 700).
+* 특정 상태(노드를 고른 상태 등)는 작은 Python 파일에서 `app.create_app()` 으로 창을 만들어
+  상태를 잡고 `app.save_shot(window, path)` 를 부른다.
+* 실행은 반드시 `.venv` 의 Python 으로 한다. PC 의 Python 에는 PySide6 가 없다.
+* 대화상자·팝업은 그 위젯에 `grab().save()` 를 부르면 따로 찍을 수 있다 (tkinter 쪽과 다른 점).
+* 끝나면 `.venv\Scripts\python.exe Tools\MacroEditorQt\qttest.py` 를 돌린다.
+
+## tkinter 편집기 (`Tools\MacroEditor`) 캡처
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\editor-ui-check\scripts\capture-editor.ps1 `

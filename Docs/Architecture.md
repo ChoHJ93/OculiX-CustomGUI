@@ -91,6 +91,20 @@
 | `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` | 테스트. 9절 참조 |
 | `testdata\Example\` | 테스트가 읽는 매크로와 이미지 (트리 형식 예제, `never_matches.png`). 사용자의 `Macros\` 대신 이것을 쓴다 |
 
+### Tools\MacroEditorQt — Qt 편집기 (개발 중, PySide6)
+
+tkinter 편집기를 대체하려고 만드는 중이다. 계획·단계·결정은 `Docs\Qt-Migration.md`.
+화면과 무관한 모듈은 위 `Tools\MacroEditor` 것을 그대로 import 한다. 실행과 테스트는 `.venv` 의 Python 으로 한다.
+
+| 파일 | 책임 |
+|---|---|
+| `app.py` | 진입점. `create_app()`, 창, `--shot` (창을 PNG 로 저장하고 끝냄) |
+| `shared_path.py` | import 경로. 다른 모듈보다 먼저 import 한다. **이 폴더의 모듈 이름은 `Tools\MacroEditor` 것과 겹치면 안 된다** (`qttest` 가 확인) |
+| `coords.py` | Win32 물리 좌표 ↔ 매크로(OculiX) 좌표. Qt 는 DPI 인식 프로세스라 Win32 직접 호출이 물리 좌표를 준다. Qt 비의존 |
+| `theme_qt.py` | 다크 테마 (`QPalette`), 글꼴. 색은 `theme.py` 상수 |
+| `qttest.py` | 화면 코드 검증. 창을 띄우지 않는다 (offscreen), 설정·로그 격리 |
+| `requirements.txt` | PySide6-Essentials 고정 버전 |
+
 ### 배포에 딸린 것
 
 | 위치 | 책임 |
