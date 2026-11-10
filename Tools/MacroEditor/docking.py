@@ -31,6 +31,10 @@ AREA_LABELS = {
     "bottom": u"아래",
 }
 
+# 분할선을 끌다가 이만큼 멈춰 있으면 그 자리로 패널을 다시 배치한다.
+SASH_SETTLE_MS = 120
+SASH_GUIDE_PX = 3
+
 
 class DockPanel(object):
 
@@ -63,9 +67,11 @@ class DockManager(object):
         self._ghost = None
         self._highlight = None
         self._building = False
+        self._sash = None                   # 끌고 있는 분할선의 상태
 
         self.outer = ttk.PanedWindow(master, orient="vertical")
         self.outer.pack(fill="both", expand=True)
+        self._bind_sash(self.outer, horizontal=False)
         self.top_row = None
         self.bottom_pane = None
 
@@ -175,6 +181,7 @@ class DockManager(object):
 
             if self.on_before_rebuild:
                 self.on_before_rebuild()
+            self._sash_cancel()
 
             for child in self.outer.panes():
                 self.outer.forget(child)
@@ -184,6 +191,7 @@ class DockManager(object):
             self._area_panes.clear()
 
             self.top_row = ttk.PanedWindow(self.outer, orient="horizontal")
+            self._bind_sash(self.top_row, horizontal=True)
             has_top = any(self.layout[a] for a in ("left", "center", "right"))
             if has_top:
                 self.outer.add(self.top_row, weight=4)
@@ -193,12 +201,14 @@ class DockManager(object):
                 if not self.layout[area]:
                     continue
                 pane = ttk.PanedWindow(self.top_row, orient="vertical")
+                self._bind_sash(pane, horizontal=False)
                 self.top_row.add(pane, weight=weights[area])
                 self._area_panes[area] = pane
                 self._fill_area(area, pane)
 
             if self.layout["bottom"]:
                 pane = ttk.PanedWindow(self.outer, orient="vertical")
+                self._bind_sash(pane, horizontal=False)
                 self.outer.add(pane, weight=1)
                 self._area_panes["bottom"] = pane
                 self._fill_area("bottom", pane)
@@ -296,6 +306,119 @@ class DockManager(object):
         place("top", self.top_row, horizontal=True)
         for area, pane in self._area_panes.items():
             place(area, pane, horizontal=False)
+
+    # -------------------------------------------------------------- 분할선 끌기
+    #
+    # ttk.PanedWindow 는 마우스가 한 칸 움직일 때마다 안의 위젯을 전부 다시
+    # 배치한다. 위젯이 100개를 넘으면 한 번에 0.1~0.25초가 걸려서(실측) 움직임
+    # 이벤트가 쌓이고 분할선이 커서를 한참 뒤에서 따라온다.
+    # 그래서 끄는 동안에는 가는 안내선만 옮기고, 잠깐 멈추거나 놓을 때 배치한다.
+
+    def _bind_sash(self, pane, horizontal):
+        pane.bind("<ButtonPress-1>",
+                  lambda e, p=pane, h=horizontal: self._sash_press(e, p, h))
+        pane.bind("<B1-Motion>", self._sash_motion)
+        pane.bind("<ButtonRelease-1>", self._sash_release)
+
+    def _sash_press(self, event, pane, horizontal):
+        try:
+            index = pane.tk.call(pane, "identify", "sash", event.x, event.y)
+        except tk.TclError:
+            return None
+        if index == "" or index is None:
+            return None                     # 분할선이 아닌 곳을 눌렀다
+        self._sash_begin(pane, int(index), horizontal,
+                         event.x if horizontal else event.y)
+        return "break"                      # ttk 의 즉시 배치 동작을 막는다
+
+    def _sash_begin(self, pane, index, horizontal, coord):
+        self._sash_cancel()
+        start = pane.sashpos(index)
+        self._sash = {"pane": pane, "index": index, "horizontal": horizontal,
+                      "offset": coord - start, "pos": start, "applied": start,
+                      "guide": None, "timer": None}
+
+    def _sash_range(self, state):
+        """이 분할선이 움직일 수 있는 범위. 양옆 분할선을 넘지 않는다."""
+        pane = state["pane"]
+        index = state["index"]
+        limit = pane.winfo_width() if state["horizontal"] else pane.winfo_height()
+        count = len(pane.panes()) - 1
+        low = pane.sashpos(index - 1) if index > 0 else 0
+        high = pane.sashpos(index + 1) if index + 1 < count else limit
+        return low, max(low, high)
+
+    def _sash_motion(self, event):
+        state = self._sash
+        if not state:
+            return None
+        coord = event.x if state["horizontal"] else event.y
+        try:
+            low, high = self._sash_range(state)
+            pos = max(low, min(int(coord - state["offset"]), high))
+            if pos != state["pos"]:
+                state["pos"] = pos
+                self._sash_show_guide(state)
+        except tk.TclError:
+            self._sash_cancel()
+            return "break"
+        if state["timer"] is not None:
+            self.master.after_cancel(state["timer"])
+        state["timer"] = self.master.after(SASH_SETTLE_MS, self._sash_settle)
+        return "break"
+
+    def _sash_show_guide(self, state):
+        guide = state["guide"]
+        if guide is None:
+            guide = tk.Frame(state["pane"], bg=theme.ACCENT, bd=0,
+                             highlightthickness=0)
+            state["guide"] = guide
+        if state["horizontal"]:
+            guide.place(x=state["pos"], y=0, width=SASH_GUIDE_PX, relheight=1)
+        else:
+            guide.place(x=0, y=state["pos"], height=SASH_GUIDE_PX, relwidth=1)
+        guide.lift()
+
+    def _sash_apply(self, state):
+        if state["pos"] == state["applied"]:
+            return
+        try:
+            state["pane"].sashpos(state["index"], state["pos"])
+            state["applied"] = state["pos"]
+        except tk.TclError:
+            pass
+
+    def _sash_settle(self):
+        """끌다가 멈췄다. 그 자리로 한 번 배치해 결과를 보여 준다."""
+        state = self._sash
+        if not state:
+            return
+        state["timer"] = None
+        self._sash_apply(state)
+
+    def _sash_release(self, event):
+        state = self._sash
+        if not state:
+            return None
+        self._sash_apply(state)
+        self._sash_cancel()
+        return None                         # ttk 가 누름 상태·커서를 정리하게 둔다
+
+    def _sash_cancel(self):
+        state = self._sash
+        self._sash = None
+        if not state:
+            return
+        if state["timer"] is not None:
+            try:
+                self.master.after_cancel(state["timer"])
+            except tk.TclError:
+                pass
+        if state["guide"] is not None:
+            try:
+                state["guide"].destroy()
+            except tk.TclError:
+                pass
 
     # ------------------------------------------------------------------ 이동
 

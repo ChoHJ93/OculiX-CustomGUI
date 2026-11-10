@@ -1712,6 +1712,57 @@ check("준비되면 분할선이 실제로 적용됨", _now and abs(_now[0] - 18
 check("빈 분할선 정보는 그냥 통과",
       app.dock._apply_sashes(None) is None)
 
+# 분할선 끌기. 움직일 때마다 패널을 다시 배치하면 한 번에 0.1초 넘게 걸려서
+# 분할선이 커서를 못 따라온다. 끄는 동안은 안내선만 옮기고 놓을 때 배치해야 한다.
+class _SashEvent(object):
+    def __init__(self, x, y):
+        self.x, self.y = x, y
+
+
+_pane = app.dock.top_row
+_sash_from = _pane.sashpos(0)
+_sash_calls = []
+_real_sashpos = _pane.sashpos
+_pane.sashpos = lambda *a: (_sash_calls.append(a) if len(a) > 1 else None,
+                            _real_sashpos(*a))[1]
+app.dock._sash_begin(_pane, 0, True, _sash_from + 1)
+for _dx in (10, 25, 40):
+    _moved = app.dock._sash_motion(_SashEvent(_sash_from + 1 + _dx, 50))
+check("분할선을 끄는 동안에는 다시 배치하지 않음",
+      not _sash_calls and _real_sashpos(0) == _sash_from,
+      u"%r" % (_sash_calls,))
+check("끄는 동안 ttk 의 즉시 배치를 막음", _moved == "break", u"%r" % (_moved,))
+_guide = app.dock._sash["guide"]
+check("끄는 동안 안내선이 따라옴",
+      _guide is not None and int(_guide.place_info()["x"]) == _sash_from + 40,
+      u"%r" % (_guide and _guide.place_info().get("x"),))
+app.dock._sash_settle()
+check("멈추면 그 자리로 배치", _sash_calls == [(0, _sash_from + 40)],
+      u"%r" % (_sash_calls,))
+app.dock._sash_motion(_SashEvent(_sash_from + 1 + 60, 50))
+app.dock._sash_release(_SashEvent(_sash_from + 1 + 60, 50))
+root.update_idletasks()
+check("놓으면 마지막 자리로 배치",
+      _sash_calls[-1] == (0, _sash_from + 60), u"%r" % (_sash_calls,))
+check("놓은 뒤 안내선과 상태를 치움",
+      app.dock._sash is None and not _guide.winfo_exists())
+# 옆 분할선을 넘어가지 않는다
+app.dock._sash_begin(_pane, 0, True, 0)
+app.dock._sash_motion(_SashEvent(99999, 50))
+check("옆 분할선을 넘지 않음",
+      app.dock._sash["pos"] <= _real_sashpos(1),
+      u"%r <= %r" % (app.dock._sash["pos"], _real_sashpos(1)))
+# 끄는 도중에 패널 배치가 바뀌면 (단축키 등) 죽은 위젯을 붙들지 않는다
+app.dock.rebuild()
+root.update_idletasks()
+check("끄는 중 다시 지어도 상태를 정리", app.dock._sash is None)
+check("분할선이 아닌 곳을 누르면 끌기를 시작하지 않음",
+      app.dock._sash_press(_SashEvent(-50, -50), app.dock.top_row, True) is None
+      and app.dock._sash is None)
+del _pane.sashpos
+app.dock.reset()
+root.update_idletasks()
+
 
 section("설정 저장")
 

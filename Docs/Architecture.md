@@ -74,7 +74,7 @@
 | `model.py` | `Macro`: 파일 로드/저장, 트리 형식 경로 조작, 이미지 누락·위험 검사. tkinter 비의존 |
 | `runner.py` | java 실행 (`Job`), 일시정지 신호 파일, `resume.json` 읽기, 영역 캡처·픽셀 읽기 보조 실행 |
 | `nodeclip.py` | 노드 복사 꾸러미: id 재발급, 이미지 따라 복사, 이름 충돌 처리 |
-| `docking.py` | 4영역 패널 도킹. 레이아웃이 바뀌면 패널을 **다시 짓는다** (`save_state`/`restore_state`) |
+| `docking.py` | 4영역 패널 도킹. 레이아웃이 바뀌면 패널을 **다시 짓는다** (`save_state`/`restore_state`). 분할선은 끄는 동안 안내선만 옮기고 멈추거나 놓을 때 배치한다 — Tk 는 위젯 100여 개를 다시 배치하는 데 0.1~0.25초가 걸려서(실측) 움직임마다 배치하면 커서를 못 따라온다 |
 | `project_panel.py` | Macros 폴더 트리와 이미지 미리보기 |
 | `imagepicker.py` / `keypicker.py` / `pickers.py` | 이미지 고르기 / 키 조합 고르기 / 화면에서 좌표·색·영역 집기 오버레이 |
 | `imagecache.py` | PNG 썸네일 캐시 (`zoom`/`subsample` 조합) |
