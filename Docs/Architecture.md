@@ -6,9 +6,8 @@
 
 * 위치는 줄 번호가 아니라 **파일·클래스·함수 이름**으로 적는다. 줄 번호는 금방 틀린다.
 * 파일 책임, 실행 흐름, 노드 추가 절차가 바뀌면 같은 작업 안에서 이 문서도 고친다.
-* 기준 시점: 2026-11-09, `feature/resolution-scaling` 의 `2ea96b9`.
-  작성 당시 다른 세션이 `focusWindow` / `moveWindow` 노드와 `window_util.py` 를
-  추가하는 중이었다. 그 작업이 합쳐지면 아래 표에 반영한다.
+* 기준 시점: 2026-11-10, `feature/release-ux` (배포 준비: 경로 찾기, 환경 점검,
+  실행 취소, 검색 팔레트, 다크 메뉴 막대).
 
 ---
 
@@ -84,7 +83,11 @@
 | `runlog.py` | `Logs\Runs\` 실행 로그 파일 (최근 60개) |
 | `hotkey.py` | 실행 중에만 등록하는 전역 단축키 (F6 일시정지). 등록 스레드를 띄우기 전에 메인에서 `gc.collect()` 한다 (11절) |
 | `notify.py` | Windows 토스트 알림 (PowerShell `-EncodedCommand`) |
-| `settings.py` / `theme.py` | `layout.json` 개인 설정 / 다크 테마 |
+| `settings.py` / `theme.py` | `layout.json` 개인 설정 (`OCULIX_EDITOR_SETTINGS` 로 다른 파일 지정 가능) / 다크 테마 |
+| `paths.py` | 프로젝트 루트(파일 위치에서 계산)와 Java·OculiX JAR 찾기. **경로 상수는 여기에만 있다.** tkinter 비의존 |
+| `envcheck.py` | 실행 환경 점검 (`run_checks`: Python, Java, JAR, 프로젝트 파일, 화면보호기, 권한)과 점검 창 (`show`). 읽기만 한다 |
+| `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`). tkinter 비의존 |
+| `widgets.py` | 공용 위젯: `Tooltip`/`tip`, `MenuBar`(다크 메뉴 막대), `SearchPalette`+`filter_items`, `dark_titlebar` |
 | `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` | 테스트. 9절 참조 |
 
 ### Scripts\Tests — 검증용 `.sikuli` 와 테스트 대상 창
@@ -230,7 +233,10 @@ resolve_macro_ref → 하위 매크로 소유 검사(family_root, 파일 위치 
 
 | 구역 | 대표 메서드 |
 |---|---|
-| 레이아웃·패널 | `_build_menu`, `_build_toolbar`, `_build_body`, `_panel_*`, `_save_*_state` / `_restore_*_state` |
+| 레이아웃·패널 | `_build_menu`(`widgets.MenuBar`), `_build_toolbar`, `_build_status`, `_build_body`, `_panel_*`, `_save_*_state` / `_restore_*_state` |
+| 환경·도움말·최근 파일 | `_check_environment`, `environment_blocked`, `show_environment`, `show_shortcuts`(`SHORTCUT_HELP`), `_note_recent`, `recent_macros` |
+| 실행 취소 | `mark_dirty` → `_schedule_history` → `_commit_history`; `undo`, `redo`, `_restore_snapshot`, `_sync_history_owner` |
+| 노드 검색·찾기 | `open_node_palette`, `node_palette_items`, `add_from_palette`, `open_node_finder`, `reveal_node` |
 | 매크로 라이브러리 | `refresh_library`, `insert_call_node`, 끌어다 놓기, `rename_macro`(호출 참조 갱신 `_rewrite_call_refs`), `duplicate_macro`, `delete_macro` |
 | 하위 매크로 | `refresh_submacros`, `new_submacro`, `rename_submacro`, `delete_submacro` |
 | 프로젝트 패널 연동 | `open_macro_path`, `assign_image_to_selected`, `find_image_users`, `rename_image_references`, `check_call_targets`, `check_handler_targets` |
@@ -241,6 +247,33 @@ resolve_macro_ref → 하위 매크로 소유 검사(family_root, 파일 위치 
 | 파일 | `new_macro`, `open_macro`, `save_macro`, `save_macro_as` |
 | 도구 | `edit_settings`, `edit_watch`, `_build_param_editor`, `validate_macro` |
 | 실행 | `run_macro`, `run_from_selected_node`, `resume_macro`, `toggle_pause`, `_drain_log`, `_on_run_done`, `_notify_run_done` |
+
+### 실행 취소가 도는 방식
+
+편집 동작마다 되돌리는 코드를 두지 않는다. **매크로 데이터를 고치는 모든 코드가 `mark_dirty()` 를
+부른다**는 약속 하나에 걸려 있다.
+
+```text
+mark_dirty() → _schedule_history()  350ms 뒤로 예약 (연달아 오면 다시 미룸 = 한 단계로 묶임)
+_commit_history()                   끄는 중(canvas.dragging())이면 또 미룸
+  → history.commit(macro.data)      지난 스냅샷과 다르면 undo 쪽에 쌓음
+undo() / redo()
+  → flush_property_edits            속성칸에 치던 값 먼저 반영
+  → history.undo(data)              아직 기록 안 된 변경도 여기서 기록한 뒤 되돌림
+  → _restore_snapshot               같은 dict 를 비우고 채움 → apply_mode() 로 화면 다시 지음
+```
+
+* 기록의 주인은 `Macro` **객체**다. `self.macro` 가 다른 객체로 바뀌면 `apply_mode` 안의
+  `_sync_history_owner` 가 기록을 비운다. 되돌릴 때 `self.macro` 를 새로 만들면 안 되는 이유다.
+* `lastSelected` 는 스냅샷에서 뺀다 (`history.IGNORED_KEYS`). 노드를 눌러 보기만 해도 바뀌는 값이다.
+* 파일 조작(이미지 복사, 매크로 이름 변경, 하위 매크로 삭제)은 되돌려지지 않는다. 데이터만 되돌린다.
+
+### 검사 결과 표시
+
+`validate_macro` → `_mark_problem_nodes` 가 메시지 속의 노드 id (`NODE_ID_RE`) 를 찾아
+`NodeCanvas.set_problems({id: "err"|"warn"})` 로 넘기고, 캔버스가 노드 모서리에 표식을 그린다.
+로그에서는 `LINKABLE_PREFIXES` 로 시작하는 줄(검사 결과)의 id 만 누를 수 있다 (`_insert_log`, `_on_log_link`).
+실행 로그의 `(n12)` 는 호출된 매크로의 노드일 수 있어서 바로가기로 삼지 않는다.
 
 ### 필드 타입과 위젯
 
@@ -258,7 +291,11 @@ resolve_macro_ref → 하위 매크로 소유 검사(family_root, 파일 위치 
 * 노드 색은 `schema.STEP_TYPES[type]["group"]` → `GROUP_COLORS`. 없는 그룹이면 `DEFAULT_COLOR`.
 * 노드 아래 요약 줄은 `schema.summarize()` 의 `—` 뒤 부분 (`_detail`).
 * 핀 목록은 `graph_model.exec_pins(type)`. 썸네일은 `schema.image_params()` 로 이미지 필드를 찾는다.
-* 노드 추가: `add_node(stype)` → `schema.new_step(stype)` + `Graph.add_node`.
+* 노드 추가: `add_node(stype)` → `schema.new_step(stype)` + `Graph.add_node`. 호출 노드는 `add_call_node(ref)`.
+* Tab / 빈 곳 더블클릭 / 우클릭 메뉴 첫 줄 → `app.open_node_palette` (이름으로 검색해 추가).
+  팔레트 목록은 `schema.STEP_TYPES` 에서 만들어지므로 노드를 추가해도 따로 등록할 것이 없다.
+* `reveal_node(id)` 는 고르고 가운데로 옮긴다. `center_on_node` 는 보는 위치만, `focus_node` 는 선택만 바꾼다.
+* `dragging()` — 노드를 끌거나 연결선을 긋는 중. 편집기가 실행 취소 기록을 끊지 않는 데 쓴다.
 
 ---
 
@@ -335,23 +372,31 @@ resolve_macro_ref → 하위 매크로 소유 검사(family_root, 파일 위치 
 | `graph_model.py` | `selftest` → `guitest` → `graphtest` |
 | `macro_engine.py`, `RunMacro.py` | `graphtest` (해상도 관련이면 `scaletest` 도) |
 | `scale_runtime.py`, `Transform` | `selftest` → `scaletest` |
-| `schema.py`, `model.py` | `selftest` → `guitest` |
+| `schema.py`, `model.py`, `history.py`, `paths.py`, `envcheck.py` | `selftest` → `guitest` |
 | 편집기 UI 파일 | `guitest` |
 
 최근 결과 기록은 `Docs\Environment.md` 의 "테스트 결과" 절.
 
 ---
 
-## 10. 하드코딩된 경로
+## 10. 경로를 찾는 방식
 
-프로젝트나 런타임을 옮기면 고칠 곳이다.
+경로는 코드에 적지 않는다. 프로젝트를 다른 곳에 풀어도 그대로 돈다.
 
-| 값 | 위치 |
+| 값 | 어떻게 정해지나 |
 |---|---|
-| 프로젝트 루트 `D:\Programming\Oculix-Automation` | `runner.PROJECT`, `macro_editor.PROJECT`, `RunMacro.py` 의 `sys.path.append` |
-| JDK `D:\Apps\jdk-21.0.12+8\bin\java.exe` | `runner.JAVA`, `graphtest.JAVA`, `scaletest.JAVA` |
-| OculiX IDE JAR `D:\Apps\oculixide-4.0.0-windows.jar` | `runner.IDE_JAR`, `graphtest.JAR`, `scaletest.JAR` |
-| 재개 파일 `Logs\resume.json` | `macro_engine.RESUME_FILE`, `runner.RESUME_FILE` |
+| 프로젝트 루트 | `paths.PROJECT` — `Tools\MacroEditor` 의 두 단계 위. `runner`, `macro_editor`, 테스트가 이것을 쓴다 |
+| `Scripts\Common` (엔진 쪽) | `RunMacro.py` / `ReadPixel.py` 의 `_add_common_to_path` — `getBundlePath()` → `__file__` → `sys.argv[0]` 순서로 `.sikuli` 위치를 얻어 계산 |
+| Java | `paths.java()` — 편집기 설정 → `OCULIX_JAVA` → `Runtime\*\bin\java.exe` → `JAVA_HOME` → PATH → `D:\Apps\jdk-*` |
+| OculiX IDE JAR | `paths.ide_jar()` — 편집기 설정 → `OCULIX_JAR` → `Runtime\oculixide-*.jar` → `D:\Apps\oculixide-*.jar` |
+| 재개 파일 `Logs\resume.json` | `macro_engine.RESUME_FILE`(자기 위치에서 계산), `runner.RESUME_FILE` |
+| 대상 창 상태 파일 | `TestTarget.ps1` / `OcrTarget.ps1` 이 `$PSScriptRoot` 에서 계산 |
+
+* `runner.JAVA` / `runner.IDE_JAR` 는 import 시점에 찾은 값이다. 못 찾으면 `None` 이고
+  `runner.available()` 이 무엇이 없는지 알려 준다. 환경 점검에서 경로를 바꾸면 `runner.configure()` 가 다시 찾는다.
+* 마지막 `D:\Apps` 는 이 프로젝트가 만들어진 PC 의 위치다 (`paths.LEGACY_DIR`). 설정 없이도 기존 환경이 돌게 하는 예비다.
+* 아직 고정 경로가 남은 곳: `Scripts\Tests\` 의 일회성 진단 스크립트(`*Probe.sikuli`, `SettleLive.sikuli`)의
+  `sys.path.append` 와 머리 주석의 사용 예. 편집기와 실행기는 이것들을 부르지 않는다.
 
 ---
 
@@ -374,5 +419,12 @@ resolve_macro_ref → 하위 매크로 소유 검사(family_root, 파일 위치 
 * tkinter 객체를 버린 뒤 **다른 스레드에서 GC 가 돌면** `Variable.__del__` 이 메인 루프를 기다린다.
   메인이 그 스레드를 기다리는 중이면 둘 다 멈춘다. 그래서 `hotkey.start()` 가 스레드를 띄우기 전에
   메인에서 `gc.collect()` 한다. 증상은 속성 폼을 많이 만든 뒤 F6 등록이 "응답이 없습니다".
+* 편집기는 닫을 때 `layout.json` 을 쓴다. 확인용으로 띄울 때는 `OCULIX_EDITOR_SETTINGS` 로 임시 파일을
+  가리킨다 (`.claude\skills\editor-ui-check\scripts\capture-editor.ps1` 이 그렇게 한다).
+* 분할선은 **비율**(`ratios`)로 저장·복원한다. 픽셀(`sashes`)은 예전 설정 파일을 읽기 위한 것이다.
+  픽셀만 쓰면 작은 창으로 한 번 열었을 때 오른쪽·아래 패널이 구석에 밀린 채 저장돼 굳는다 — `docking`.
+* Windows 의 메뉴 막대는 OS 가 그려서 어둡게 칠할 수 없다. `root.config(menu=...)` 대신 `widgets.MenuBar` 를 쓴다.
+* `PrintWindow` 캡처는 캡처하는 쪽도 DPI 비인식이어야 크기가 맞는다. DPI 인식으로 바꾸면 물리 크기
+  비트맵 구석에 그림이 작게 그려진다. 별도 창(팔레트, 대화상자)은 찍히지 않는다.
 * `TestTarget.ps1` 을 `Start-Process -WindowStyle Hidden` 으로 띄우면 **폼도 숨는다**
   (`IsWindowVisible` 0, 사각형은 있음). 콘솔만 숨기려면 `-WindowStyle Hidden` 을 powershell 인자로 넘긴다.

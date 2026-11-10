@@ -7,6 +7,9 @@ OculiX 매크로를 작성·테스트·관리한다.
 영역 안 이미지 나타남/사라짐 대기, similarity threshold, Pixel RGB 와 tolerance 판정,
 함수 단위 재사용, Timeout/Retry/Error handling, 복수 매크로 모듈화.
 
+**지금 단계의 목표는 다른 사람에게 배포할 수 있는 수준의 제품이다** (공개 릴리스).
+매크로 제작 기능, 편의 기능, 편집기 UI/UX 를 그 기준으로 만든다. 기준은 아래 "배포 기준".
+
 # 작업 전에 읽을 문서
 
 | 문서 | 내용 | 언제 |
@@ -18,7 +21,52 @@ OculiX 매크로를 작성·테스트·관리한다.
 
 파일 책임·실행 흐름·노드 추가 절차가 바뀌면 같은 작업 안에서 `Docs\Architecture.md` 도 고친다.
 
+## 작업별 skill
+
+반복되는 작업은 `.claude\skills\` 에 절차로 적어 두었다. 해당하는 작업이면 먼저 불러서 따른다.
+
+| skill | 언제 |
+|---|---|
+| `add-node` | 새 노드 종류·조건 종류를 추가할 때. 편집기와 엔진 양쪽을 빠짐없이 맞춘다 |
+| `run-tests` | 코드를 고친 뒤 검증할 때. 고친 파일에 맞는 테스트, 입력을 보내기 전 확인, 환경 탓 실패 구분 |
+| `editor-ui-check` | 편집기 UI 를 고쳤을 때. 창만 캡처해 눈으로 확인한다 (사용자 설정을 덮어쓰지 않는 스크립트 포함) |
+| `diagnose-run` | 매크로 실행이 실패하거나 멈췄을 때. 로그·resume.json 을 읽고 알려진 증상부터 대조한다 |
+
+skill 의 절차가 실제와 어긋나면 (파일 이름이 바뀌었거나 새 함정을 찾았으면) 같은 작업에서 skill 도 고친다.
+
+## 전역 지침과의 관계
+
+사용자 전역 지침(`~\.claude\` 의 SuperClaude 문서)과 이 문서가 다르면 **이 문서가 우선**한다.
+
+* 이 세션에 없는 도구를 전제로 한 절차(`/sc:load`, `write_memory` 등 Serena 메모리)는 건너뛴다.
+  없는 도구를 찾느라 시간을 쓰지 않는다.
+* 응답은 기호로 압축하지 않고 평범한 한국어 문장으로 쓴다. 사용자가 그대로 읽는다.
+* 커밋과 push 는 사용자가 요청할 때만 한다 (아래 "버전 관리"). "자주 커밋" 규칙보다 이쪽이 우선이다.
+* 임시 파일은 프로젝트 폴더가 아니라 세션 scratchpad 에 만든다. `claudedocs\` 는 만들지 않는다.
+
+# 배포 기준
+
+받는 사람은 이 PC 의 경로도, 코드를 읽는 법도, OculiX 가 무엇인지도 모른다고 가정한다.
+
+* **경로를 코드에 적지 않는다.** 프로젝트 루트는 파일 위치에서 계산하고, Java 와 OculiX JAR 은
+  `Tools\MacroEditor\paths.py` 가 찾는다 (설정 → 환경 변수 → `Runtime\` → `JAVA_HOME`/PATH → 예전 위치).
+  새 코드에서 `D:\...` 를 쓰지 않는다. `.sikuli` 스크립트는 `getBundlePath()` 에서 위치를 계산한다.
+* **편집기는 외부 패키지 없이 돈다** (Python 3 표준 라이브러리 + tkinter). 패키지를 추가하려면 먼저 묻는다.
+* **실패는 이유와 다음 행동을 함께 알린다.** "실행 실패" 한 줄로 끝내지 않는다.
+  환경 문제는 `envcheck.py` 에 점검 항목을 추가해 실행 전에 보이게 한다.
+* **되돌릴 수 있어야 한다.** 매크로 데이터를 고치는 편집기 코드는 `mark_dirty()` 를 부른다
+  (실행 취소 기록이 거기 걸려 있다). 파일을 지우거나 덮어쓰는 동작은 먼저 묻는다.
+* **기존 매크로를 깨뜨리지 않는다.** JSON 형식은 필드를 추가하는 쪽으로만 바꾸고 기본값은 예전 동작과 같게 한다.
+* **사용자 데이터와 프로그램을 섞지 않는다.** `Macros\`, `Logs\`, `layout.json` 은 사용자 것이다.
+  테스트와 도구는 이것을 읽을 수는 있어도 덮어쓰지 않는다 (임시 폴더·`OCULIX_EDITOR_SETTINGS` 로 격리).
+* 화면에 보이는 글은 한국어, 받는 사람이 아는 말로 쓴다. 내부 용어(핀, 프레임, dirty)를 그대로 내보이지 않는다.
+* 새 기능에는 메뉴 항목·단축키·툴팁·도움말(`SHORTCUT_HELP`)과 `guitest` 사례가 함께 간다.
+
+아직 안 된 것: Python 없이 도는 실행 파일 패키징, README·라이선스, 배포용 예제 매크로.
+
 # 작업 환경
+
+아래는 **이 개발 PC** 의 값이다. 코드는 이 값에 의존하지 않는다 (`paths.py`).
 
 * OS: Windows / Shell: PowerShell 우선
 * JDK: Eclipse Temurin 21.0.12+8 — `D:\Apps\jdk-21.0.12+8\` (User `JAVA_HOME`, User `Path` 맨 앞)
@@ -55,6 +103,12 @@ D:\Apps\jdk-21.0.12+8\bin\java.exe -jar D:\Apps\oculixide-4.0.0-windows.jar -r <
 
 * 사용자 프로세스를 종료하지 않는다. 특히 메모장 등 미저장 문서를 가진 앱은
   `Stop-Process` 대상으로 삼지 않는다. 내가 연 창만 `WM_CLOSE`로 닫는다.
+* **편집기를 직접 띄울 때는 `OCULIX_EDITOR_SETTINGS` 로 설정 파일을 격리한다.** 편집기는 닫을 때
+  창 크기와 패널 배치를 `layout.json` 에 저장한다. 확인용으로 띄웠다 닫아서 사용자의 배치를
+  덮어쓴 사고가 있었다 (이 파일은 git 밖이라 되돌릴 수 없다). 캡처는 `editor-ui-check` skill 의 스크립트를 쓴다.
+* 테스트 출력은 파일로 받는다. `| tail` 로 자르면 종료 코드가 가려져 실패를 통과로 읽게 된다.
+* 주 모니터와 배율은 고정이 아니다 (2560x1440 @125% 와 1920x1080 @150% 가 모두 관측됐다).
+  `scaletest` 의 DPI 관련 실패는 코드보다 먼저 현재 주 모니터를 확인한다 (`run-tests` skill).
 * Windows 11 메모장은 자동화 대상으로 부적합하다. 검증에는 전용 창
   `Scripts\Tests\TestTarget.ps1` (한글은 `OcrTarget.ps1`)을 쓴다.
   `Start-Process -WindowStyle Hidden` 으로 띄우면 폼까지 숨는다. 콘솔만 숨기려면
@@ -213,7 +267,9 @@ OculiX 기본 기능이 불편하면 Jython 에서 Java API(`Robot.getPixelColor
 
 ```text
 ├─ CLAUDE.md
+├─ .claude\skills\   에이전트용 작업 절차 (add-node, run-tests, editor-ui-check, diagnose-run)
 ├─ 매크로 편집기.bat   GUI 편집기 실행 (더블클릭)
+├─ Runtime\          (선택, git 제외) 여기에 JDK 나 oculixide-*.jar 를 두면 편집기가 찾아 쓴다
 ├─ Scripts\
 │  ├─ Common\        공용 모듈 (macro_engine, graph_model, scale_runtime, pixel_util, window_util)
 │  ├─ Runner\        RunMacro.sikuli - 범용 매크로 실행기
@@ -228,7 +284,8 @@ OculiX 기본 기능이 불편하면 Jython 에서 Java API(`Robot.getPixelColor
 └─ Docs\
 ```
 
-OculiX 런타임/JAR 은 프로젝트 밖(`D:\Apps\`)에 둔다. `.sikuli` bundle 구조를 존중하고
+이 PC 에서는 OculiX 런타임/JAR 을 프로젝트 밖(`D:\Apps\`)에 둔다. 저장소에는 넣지 않는다
+(받는 사람이 공식 배포처에서 받는다 — "보안"). `.sikuli` bundle 구조를 존중하고
 필요한 이미지가 script 와 함께 관리되게 한다. 테스트 코드와 실제 매크로 코드를 구분한다.
 
 ## 매크로 시스템의 불변 조건
@@ -275,10 +332,15 @@ origin    : https://github.com/ChoHJ93/OculiX-CustomGUI.git
   (테스트 스크립트가 절대경로로 `Logs\target_state.txt` 를 쓴다)
 * `tesseract-lastseen.json` — 이 PC 해상도에 묶인 OCR 좌표 캐시
 * `__pycache__\`, `*.pyc`, `*$py.class` — 컴파일 산출물
+* `Tools\MacroEditor\layout.json` — 편집기 개인 설정 (창 배치, 최근 매크로, 직접 고른 Java/JAR 경로)
+* `Runtime\` — 받는 사람이 넣는 JDK / OculiX JAR
+
+`.claude\skills\` 는 추적한다 (프로젝트의 일부다). `.claude\settings.local.json` 같은 개인 설정은 올리지 않는다.
 
 ### 지킬 것
 
 * 작업 전에 `git status` 와 `git branch` 로 현재 상태를 먼저 확인한다.
+* 기능 작업은 `main` 이 아니라 `feature/<주제>` 브랜치에서 한다. 문서만 고칠 때는 `docs/<주제>`.
 * 기록이 남지 않는 파일(`Macros\` 등 제외 대상)은 여전히 되돌릴 수 없다.
   덮어쓰기 전에 내용을 먼저 확인하고, 큰 변경 전에는 사본을 남긴다.
 * 삭제는 추적 여부와 무관하게 사용자에게 알리고 진행한다.
@@ -311,7 +373,8 @@ origin    : https://github.com/ChoHJ93/OculiX-CustomGUI.git
 # 목표
 
 OculiX 를 실행하고 실제 테스트 스크립트가 정상 작동하는 상태까지 검증하는 1차 목표는 달성했다
-("검증 상태" 참조). 지금 목표는 다음처럼 읽히는 매크로를 안정적으로 작성·실행·관리하는 것이다.
+("검증 상태" 참조). 지금 목표는 **코드를 모르는 사람이 편집기만으로** 다음처럼 읽히는 매크로를
+안정적으로 작성·실행·관리할 수 있게 하고, 그 편집기를 배포할 수 있는 수준으로 다듬는 것이다 ("배포 기준").
 
 ```python
 open_menu()
