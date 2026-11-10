@@ -8,12 +8,20 @@
 
 import json
 import os
+import sys
+
+# 실행 파일 배포본에서는 이 파일이 exe 안쪽 폴더(_internal)에 들어 있다. 거기에
+# 쓰면 새 버전으로 덮을 때 설정이 사라지므로 exe 옆에 둔다.
+if getattr(sys, "frozen", False):
+    _HOME = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    _HOME = os.path.dirname(os.path.abspath(__file__))
 
 # 환경 변수 OCULIX_EDITOR_SETTINGS 로 다른 파일을 가리킬 수 있다. 화면 확인용으로
 # 편집기를 잠깐 띄울 때 쓴다 - 그러지 않으면 닫을 때 사용자의 창 크기와 패널
 # 배치를 덮어쓴다 (실제로 그런 사고가 있었다).
 PATH = os.environ.get("OCULIX_EDITOR_SETTINGS") or os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "layout.json")
+    _HOME, "layout.json")
 
 DEFAULTS = {
     "geometry": "1320x860",

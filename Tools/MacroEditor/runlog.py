@@ -21,9 +21,9 @@ import re
 import shutil
 import sys
 
-# Tools\MacroEditor\runlog.py → 프로젝트 루트
-PROJECT = os.path.dirname(os.path.dirname(
-    os.path.dirname(os.path.abspath(__file__))))
+import paths
+
+PROJECT = paths.PROJECT
 LOG_DIR = os.path.join(PROJECT, "Logs", "Runs")
 LATEST = os.path.join(LOG_DIR, "latest.log")
 

@@ -34,6 +34,7 @@ import paths
 
 PROJECT = paths.PROJECT
 MACROS_DIR = paths.MACROS_DIR
+EXAMPLES_DIR = paths.EXAMPLES_DIR
 
 # 선택 오버레이와 편집기 창을 치운 뒤 화면이 다시 그려질 때까지 기다리는 시간.
 # 이 대기가 없으면 아직 지워지지 않은 창이 캡처에 그대로 찍힌다.
@@ -124,6 +125,7 @@ RECENT_LIMIT = 10
 SHORTCUT_HELP = u"""\
 파일
   Ctrl+N / Ctrl+O / Ctrl+S    새 매크로 / 열기 / 저장
+  파일 > 예제 매크로 열기      함께 들어 있는 예제를 내 매크로로 복사해 열기
 
 편집
   Ctrl+Z / Ctrl+Y             실행 취소 / 다시 실행
@@ -422,6 +424,10 @@ class MacroEditorApp(object):
                                    postcommand=self._fill_recent_menu)
         theme.style_menu(self.recent_menu)
         m_file.add_cascade(label=u"최근 매크로", menu=self.recent_menu)
+        self.example_menu = tk.Menu(m_file, tearoff=0,
+                                    postcommand=self._fill_example_menu)
+        theme.style_menu(self.example_menu)
+        m_file.add_cascade(label=u"예제 매크로 열기", menu=self.example_menu)
         m_file.add_separator()
         m_file.add_command(label=u"저장", accelerator="Ctrl+S", command=self.save_macro)
         m_file.add_command(label=u"다른 이름으로 저장...", command=self.save_macro_as)
@@ -983,6 +989,78 @@ class MacroEditorApp(object):
                              command=lambda p=path: self.open_macro_path(p))
         if not entries:
             menu.add_command(label=u"(없음)", state="disabled")
+
+    # ------------------------------------------------------------ 예제 매크로
+
+    def example_macros(self):
+        """함께 배포되는 예제 [(폴더 이름, 표시 이름)]. Examples 폴더를 읽는다."""
+        try:
+            return [(ref, name) for ref, name, _path
+                    in graph_model.list_macros(EXAMPLES_DIR)
+                    if "/" not in ref and not ref.lower().endswith(".json")]
+        except Exception:
+            return []
+
+    def _fill_example_menu(self):
+        menu = self.example_menu
+        menu.delete(0, "end")
+        entries = self.example_macros()
+        for ref, name in entries:
+            menu.add_command(label=name,
+                             command=lambda r=ref: self.open_example(r))
+        if not entries:
+            menu.add_command(label=u"(예제가 없습니다)", state="disabled")
+
+    def open_example(self, ref):
+        """예제를 내 매크로 폴더로 복사한 뒤 연다.
+
+        원본(Examples)은 그대로 둔다 - 고쳐 저장해도 예제가 망가지지 않는다.
+        같은 이름의 폴더가 이미 있으면 덮어쓰지 않고 있는 것을 연다. 지난번에
+        복사해 고친 예제이거나 사용자가 만든 매크로일 수 있어서다.
+        """
+        source = os.path.join(EXAMPLES_DIR, ref)
+        target = os.path.join(MACROS_DIR, ref)
+        target_json = os.path.join(target, "macro.json")
+        if not os.path.isfile(os.path.join(source, "macro.json")):
+            self.log_line(u"예제를 찾을 수 없습니다: %s" % source, "err")
+            return False
+        if not self._confirm_discard():
+            return False
+        if os.path.exists(target):
+            if not os.path.isfile(target_json):
+                self.log_line(
+                    u"예제를 복사하지 못했습니다: 같은 이름의 폴더가 이미 있는데 "
+                    u"매크로가 아닙니다 (%s). 그 폴더의 이름을 바꾼 뒤 다시 "
+                    u"시도하세요." % target, "err")
+                return False
+            self.log_line(u"이미 있는 매크로를 엽니다 (예제를 다시 복사하지 "
+                          u"않았습니다): %s" % target, "info")
+        else:
+            try:
+                if not os.path.isdir(MACROS_DIR):
+                    os.makedirs(MACROS_DIR)
+                shutil.copytree(source, target)
+            except Exception as exc:
+                self.log_line(
+                    u"예제를 복사하지 못했습니다: %s\n매크로 폴더에 쓸 수 있는지 "
+                    u"확인하세요: %s" % (exc, MACROS_DIR), "err")
+                return False
+            self.log_line(u"예제를 내 매크로 폴더로 복사했습니다: %s" % target,
+                          "info")
+            self.refresh_library()
+            self.refresh_project()
+        try:
+            self.macro = model.Macro.load(target_json)
+        except Exception as exc:
+            messagebox.showerror(u"열기 실패", u"%s\n\n%s" % (target_json, exc))
+            return False
+        self.current_path = None
+        self.apply_mode()
+        self.focus_opened_macro()
+        self.status.set(u"열림: %s" % target_json)
+        self.log_line(u"F5 로 실행해 보세요. 이 예제는 마우스와 키보드를 "
+                      u"움직이지 않습니다.", "info")
+        return True
 
     # ------------------------------------------------------- 매크로 라이브러리
 
@@ -4685,6 +4763,10 @@ def _run():
                 app.status.set(u"열림: %s" % last)
             except Exception as exc:
                 app.log_line(u"지난 매크로를 열지 못했습니다: %s" % exc, "err")
+        elif not app.available_macros() and app.example_macros():
+            # 처음 받은 사람: 매크로가 하나도 없다. 어디서 시작할지 알려 준다.
+            app.log_line(u"처음이라면 [파일 > 예제 매크로 열기] 로 예제를 열어 "
+                         u"F5 로 실행해 보세요.", "info")
 
     if app.environment_blocked():
         # 처음 받은 사람이 가장 먼저 겪는 상황이다. 로그 한 줄로는 놓친다.
@@ -4693,8 +4775,58 @@ def _run():
     root.mainloop()
 
 
+NOADMIN_ARG = "--noadmin"
+ELEVATED_ARG = "--elevated"
+
+
+def _relaunch_elevated():
+    """실행 파일 배포본을 관리자 권한으로 다시 띄운다. 다시 띄웠으면 True.
+
+    `매크로 편집기.bat` 이 하는 일과 같다. 관리자 권한으로 뜬 창(예: Hyper-V
+    관리자)은 일반 권한 프로세스의 클릭을 받지 않아서 편집기도 같은 수준으로
+    돌아야 한다. python 으로 직접 실행할 때는 배치 파일이 처리하므로 여기서는
+    exe 일 때만 한다.
+
+    `--noadmin` 이면 건너뛴다. `--elevated` 는 다시 띄운 쪽에 붙는 표시로,
+    판정이 어긋나도 권한을 두 번 묻지 않게 한다.
+    """
+    if not paths.FROZEN or envcheck.is_admin():
+        return False
+    if NOADMIN_ARG in sys.argv[1:] or ELEVATED_ARG in sys.argv[1:]:
+        return False
+    import ctypes
+    import subprocess
+    arguments = subprocess.list2cmdline(sys.argv[1:] + [ELEVATED_ARG])
+    try:
+        code = ctypes.windll.shell32.ShellExecuteW(
+            None, u"runas", sys.executable, arguments, None, 1)
+    except Exception:
+        code = 0
+    if code > 32:               # ShellExecute 는 32 보다 크면 성공이다
+        return True
+    # 사용자가 UAC 창에서 [아니요] 를 눌렀거나 관리자 권한을 얻을 수 없는 계정이다.
+    asker = tk.Tk()
+    asker.withdraw()
+    try:
+        go_on = messagebox.askyesno(
+            u"매크로 편집기",
+            u"관리자 권한을 받지 못했습니다.\n\n"
+            u"일반 권한으로 계속할까요?\n\n"
+            u"일반 권한에서도 편집과 대부분의 매크로 실행은 됩니다. 다만 관리자 "
+            u"권한으로 뜬 창은 매크로의 클릭과 키 입력을 받지 않습니다.\n\n"
+            u"매번 묻지 않게 하려면 바로 가기의 대상 끝에 %s 을 붙이세요."
+            % NOADMIN_ARG, parent=asker)
+    finally:
+        asker.destroy()
+    if not go_on:
+        return True             # 시작하지 않는다
+    return False
+
+
 def main():
     try:
+        if _relaunch_elevated():
+            return
         _run()
     except Exception:
         _crash_log(_crash_report(u"편집기 시작 실패"))

@@ -33,5 +33,9 @@ desktop.ini
 # ── 받는 사람이 넣는 실행 환경 (JDK, OculiX JAR). 저장소에 넣지 않는다 ──
 Runtime/
 
+# ── 실행 파일 배포본 빌드 산출물 (Tools\Build\build-release.ps1) ──
+/build/
+/dist/
+
 # ── 에이전트 개인 설정 (skill 은 추적한다) ─────────────────
 .claude/settings.local.json

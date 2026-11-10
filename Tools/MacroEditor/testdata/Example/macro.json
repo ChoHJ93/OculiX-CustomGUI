@@ -1,0 +1,129 @@
+{
+  "name": "Example - 제어 흐름 검증용",
+  "version": 1,
+  "settings": {
+    "screen": 0,
+    "defaultSimilarity": 0.90,
+    "defaultTimeout": 10,
+    "stepDelay": 0
+  },
+  "steps": [
+    { "type": "log", "message": "매크로 시작" },
+
+    { "type": "wait", "label": "0.3초 대기", "seconds": 0.3 },
+
+    {
+      "type": "if",
+      "label": "조건: 픽셀 색 (tolerance 255 - 항상 참)",
+      "condition": {
+        "type": "colorMatches",
+        "point": [100, 100],
+        "rgb": [128, 128, 128],
+        "tolerance": 255
+      },
+      "then": [
+        { "type": "log", "message": "  then 분기 진입 (정상)" }
+      ],
+      "else": [
+        { "type": "log", "message": "  else 분기 진입 (여기 오면 버그)" }
+      ]
+    },
+
+    {
+      "type": "if",
+      "label": "조건: 불가능한 색 (tolerance 0 - 항상 거짓)",
+      "condition": {
+        "type": "colorMatches",
+        "point": [100, 100],
+        "rgb": [1, 2, 3],
+        "tolerance": 0
+      },
+      "then": [
+        { "type": "log", "message": "  then 분기 진입 (여기 오면 버그)" }
+      ],
+      "else": [
+        { "type": "log", "message": "  else 분기 진입 (정상)" }
+      ]
+    },
+
+    {
+      "type": "if",
+      "label": "조건: 화면에 없는 이미지",
+      "condition": {
+        "type": "imageExists",
+        "image": "never_matches.png",
+        "timeout": 2
+      },
+      "then": [
+        { "type": "log", "message": "  찾음 (여기 오면 버그)" }
+      ],
+      "else": [
+        { "type": "log", "message": "  못 찾음 - 정상. 2초 timeout 후 else" }
+      ]
+    },
+
+    {
+      "type": "repeat",
+      "label": "반복: 3회",
+      "times": 3,
+      "steps": [
+        { "type": "log", "message": "  반복 본문" },
+        { "type": "wait", "seconds": 0.1 }
+      ]
+    },
+
+    {
+      "type": "repeat",
+      "label": "while: 조건이 처음부터 거짓 - 즉시 종료해야 함",
+      "while": {
+        "type": "colorMatches",
+        "point": [100, 100],
+        "rgb": [1, 2, 3],
+        "tolerance": 0
+      },
+      "maxIterations": 5,
+      "steps": [
+        { "type": "log", "message": "  여기 오면 버그" }
+      ]
+    },
+
+    {
+      "type": "repeat",
+      "label": "반복 10회 + break로 조기 탈출",
+      "times": 10,
+      "steps": [
+        { "type": "log", "message": "  루프 본문" },
+        {
+          "type": "if",
+          "condition": {
+            "type": "colorMatches",
+            "point": [100, 100],
+            "rgb": [128, 128, 128],
+            "tolerance": 255
+          },
+          "then": [
+            { "type": "log", "message": "  break 실행" },
+            { "type": "break" }
+          ]
+        }
+      ]
+    },
+
+    {
+      "type": "waitImage",
+      "label": "실패해도 계속 진행 (onFail=continue)",
+      "image": "never_matches.png",
+      "timeout": 2,
+      "onFail": "continue"
+    },
+
+    {
+      "type": "log",
+      "label": "비활성화된 단계",
+      "message": "이 줄은 출력되면 안 됨",
+      "enabled": false
+    },
+
+    { "type": "log", "message": "매크로 정상 종료" }
+  ]
+}

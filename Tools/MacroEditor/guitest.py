@@ -30,10 +30,47 @@ PROJECT_ROOT = os.path.normpath(os.path.join(
 sys.path.insert(0, os.path.join(PROJECT_ROOT, "Scripts", "Common"))
 import graph_model
 
+# 사용자의 실제 매크로 폴더. git 밖의 사용자 데이터라 PC 마다 다르고 새로 받은
+# 사람에게는 없다. 있을 때만 하는 검사(썸네일)에만 쓰고, 없으면 건너뛴다.
 MACROS_REAL = os.path.join(PROJECT_ROOT, "Macros")
+TESTDATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata")
+EXAMPLES = os.path.join(PROJECT_ROOT, "Examples")
+
+# 테스트가 보는 매크로 폴더. 저장소에 든 testdata 로 임시 폴더를 채워서 쓴다.
+# 사용자의 Macros\ 에 무엇이 있든 결과가 같고, 테스트가 그 폴더를 건드릴 일도 없다.
+_macros_tmp = tempfile.mkdtemp(prefix="macros_")
+MACROS_TEST = os.path.join(_macros_tmp, "Macros")
+shutil.copytree(os.path.join(TESTDATA, "Example"),
+                os.path.join(MACROS_TEST, "Example"))
+
+
+def _seed_macro(ref, name, nodes=None):
+    folder = os.path.join(MACROS_TEST, *ref.split("/"))
+    os.makedirs(folder)
+    data = graph_model.blank(name)
+    data["nodes"] = nodes or []
+    data["entry"] = nodes[0]["id"] if nodes else None
+    with open(os.path.join(folder, "macro.json"), "wb") as handle:
+        handle.write(json.dumps(data, ensure_ascii=False,
+                                indent=2).encode("utf-8"))
+
+
+# 다른 매크로를 부르는 매크로와 불리는 매크로 (호출 관계 검사용)
+_seed_macro("Common/ClosePopup", u"팝업 닫기")
+_seed_macro("CallDemo", u"호출 예시",
+            [{"type": "call", "macro": "Common/ClosePopup", "id": "n1",
+              "ui": {"x": 60, "y": 60}}])
+macro_editor.MACROS_DIR = MACROS_TEST
 
 PASS = []
 FAIL = []
+SKIP = []
+
+
+def skip(name, reason=""):
+    """검증하지 않고 넘어간 항목. 통과가 아니다 - 끝에 개수를 따로 적는다."""
+    SKIP.append(name)
+    print("  [SKIP] %-46s %s" % (name, reason))
 
 
 def check(name, condition, detail=""):
@@ -1223,7 +1260,7 @@ check("타입 색 정의됨", graph_model.pin_type_color("exec").startswith("#")
 section("이미지 썸네일")
 
 import imagecache
-sample = os.path.join(PROJECT_ROOT, "Macros", "Example", "never_matches.png")
+sample = os.path.join(MACROS_TEST, "Example", "never_matches.png")
 if os.path.isfile(sample):
     thumb = imagecache.thumbnail(sample, 120, 64)
     check("PNG 썸네일 생성 (외부 라이브러리 없이)", thumb is not None)
@@ -1270,8 +1307,8 @@ if os.path.isfile(sample):
 # 이미지가 붙은 노드는 더 높아져야 한다
 app.macro = model.Macro(graph_model.blank(u"썸네일"))
 app.apply_mode()
-app.macro.path = os.path.join(PROJECT_ROOT, "Macros", "Example", "macro.json")
-app.canvas_view.base_dir = os.path.join(PROJECT_ROOT, "Macros", "Example")
+app.macro.path = os.path.join(MACROS_TEST, "Example", "macro.json")
+app.canvas_view.base_dir = os.path.join(MACROS_TEST, "Example")
 plain = app.canvas_view.add_node("waitImage", 0, 0)
 h_plain = app.canvas_view.node_height(plain)
 plain["image"] = "never_matches.png"
@@ -1332,7 +1369,7 @@ _mine = os.path.join(_macros2, "Mine")
 _theirs = os.path.join(_macros2, "Theirs")
 os.makedirs(_mine)
 os.makedirs(_theirs)
-_src = os.path.join(PROJECT_ROOT, "Macros", "Example", "never_matches.png")
+_src = os.path.join(MACROS_TEST, "Example", "never_matches.png")
 shutil.copyfile(_src, os.path.join(_mine, "own_a.png"))
 shutil.copyfile(_src, os.path.join(_mine, "own_b.png"))
 shutil.copyfile(_src, os.path.join(_theirs, "shared.png"))
@@ -1408,7 +1445,7 @@ if os.path.isfile(sample):
     users = app.find_image_users(sample)
     check("이 이미지를 쓰는 단계를 찾음", len(users) > 0, u"%d곳" % len(users))
 check("없는 이미지는 사용처 없음",
-      app.find_image_users(os.path.join(PROJECT_ROOT, "Macros", "nope.png")) == [])
+      app.find_image_users(os.path.join(MACROS_TEST, "nope.png")) == [])
 
 callers = app.find_macro_callers("Common/ClosePopup")
 check("호출하는 매크로를 찾음 (CallDemo)",
@@ -1477,7 +1514,7 @@ shutil.rmtree(_lib_tmp, ignore_errors=True)
 check("폴더형 경로 해석", os.path.isfile(app._macro_path("Example")))
 
 # 실제 프로젝트의 매크로가 전부 경로로 풀리는지 (사용자 데이터에 의존하지 않는 검사)
-_real = graph_model.list_macros(MACROS_REAL)
+_real = graph_model.list_macros(MACROS_TEST)
 _unresolved = [r for r, _n, _p in _real if not os.path.isfile(app._macro_path(r))]
 check("목록의 모든 매크로가 경로로 풀림", not _unresolved, u"%r" % (_unresolved,))
 
@@ -1716,7 +1753,7 @@ section("프로젝트 트리 펼침 상태")
 
 app.project.refresh()
 root.update_idletasks()
-_all_dirs = [os.path.relpath(p, MACROS_REAL).replace("\\", "/")
+_all_dirs = [os.path.relpath(p, MACROS_TEST).replace("\\", "/")
              for p in app.project.paths.values() if os.path.isdir(p)]
 check("폴더가 존재", len(_all_dirs) > 0, u"%d개" % len(_all_dirs))
 
@@ -2182,7 +2219,7 @@ _clash_dir = os.path.join(_clip_macros, "ClashMacro")
 _src_json = _blank_macro(_src_dir, u"원본 매크로")
 _dst_json = _blank_macro(_dst_dir, u"대상 매크로")
 _clash_json = _blank_macro(_clash_dir, u"이름 겹침")
-shutil.copyfile(os.path.join(MACROS_REAL, "Example", "never_matches.png"),
+shutil.copyfile(os.path.join(MACROS_TEST, "Example", "never_matches.png"),
                 os.path.join(_src_dir, "t.png"))
 # 같은 이름 다른 그림. 붙여넣기가 남의 그림을 덮어쓰면 안 된다.
 _other_png = tk.PhotoImage(width=4, height=4)
@@ -2944,7 +2981,7 @@ import screenutil
 _mk_tmp = tempfile.mkdtemp(prefix="maskwarn_")
 _mk_json = _blank_macro(os.path.join(_mk_tmp, "Macros", "Masked"), u"투명")
 for _nm in ("house.png", "ok.png"):
-    shutil.copyfile(os.path.join(MACROS_REAL, "Example", "never_matches.png"),
+    shutil.copyfile(os.path.join(MACROS_TEST, "Example", "never_matches.png"),
                     os.path.join(_mk_tmp, "Macros", "Masked", _nm))
 _mk_seen = []
 _mk_orig = _pnginfo_mod.mask_dpi_risk
@@ -3007,7 +3044,7 @@ _write_macro(_sub_a, u"메뉴 열기", settings=False)
 _write_macro(_sub_b, u"팝업 닫기", settings=False)
 _write_macro(_lib_dir, u"라이브러리 매크로")
 # 가족이 공유하는 이미지는 부모 폴더에 둔다
-shutil.copyfile(os.path.join(MACROS_REAL, "Example", "never_matches.png"),
+shutil.copyfile(os.path.join(MACROS_TEST, "Example", "never_matches.png"),
                 os.path.join(_parent_dir, "shared.png"))
 
 _saved_macros_dir = macro_editor.MACROS_DIR
@@ -3130,7 +3167,7 @@ _write_watch(os.path.join(_w_macros, "Plain"), u"평범한 매크로")
 _w_main = _write_watch(_w_main_dir, u"메인", handlers=["PopupClose"])
 _write_watch(os.path.join(_w_main_dir, "RewardClose"), u"보상창 닫기",
              watch=_w_cond, settings=False)
-shutil.copyfile(os.path.join(MACROS_REAL, "Example", "never_matches.png"),
+shutil.copyfile(os.path.join(MACROS_TEST, "Example", "never_matches.png"),
                 os.path.join(_w_macros, "PopupClose", "popup.png"))
 
 _saved_macros_dir = macro_editor.MACROS_DIR
@@ -4099,14 +4136,79 @@ check(u"상태줄에 노드 수와 확대율이 보인다",
 check(u"저장 전에는 그렇게 적는다", u"저장 안 됨" in app.status_info.get())
 
 
+section("예제 매크로 열기")
+
+_ex_list = app.example_macros()
+check(u"함께 배포되는 예제가 목록에 있다",
+      any(ref == "FirstMacro" for ref, _n in _ex_list), u"%r" % (_ex_list,))
+app._fill_example_menu()
+check(u"예제 메뉴가 채워진다",
+      app.example_menu.index("end") is not None
+      and app.example_menu.entrycget(0, "state") != "disabled")
+
+_ex_src = os.path.join(EXAMPLES, "FirstMacro", "macro.json")
+with open(_ex_src, "rb") as _f:
+    _ex_original = _f.read()
+_ex_graph = graph_model.Graph(json.loads(_ex_original.decode("utf-8")))
+check(u"예제가 검사를 통과한다", _ex_graph.validate() == ([], []),
+      u"%r" % (_ex_graph.validate(),))
+_ex_inputs = [n["type"] for n in _ex_graph.nodes
+              if n["type"] not in ("log", "wait", "if", "repeat", "break")]
+check(u"예제는 마우스·키보드 입력을 보내지 않는다", not _ex_inputs,
+      u"%r" % (_ex_inputs,))
+
+_ex_tmp = tempfile.mkdtemp(prefix="examples_")
+_ex_macros = os.path.join(_ex_tmp, "Macros")       # 아직 없는 폴더
+_saved_macros_dir = macro_editor.MACROS_DIR
+macro_editor.MACROS_DIR = _ex_macros
+_real_confirm = app._confirm_discard
+app._confirm_discard = lambda: True
+try:
+    _ex_json = os.path.join(_ex_macros, "FirstMacro", "macro.json")
+    check(u"예제를 열면 내 매크로 폴더로 복사된다",
+          app.open_example("FirstMacro") is True and os.path.isfile(_ex_json))
+    check(u"복사본이 열린다",
+          os.path.normcase(app.macro.path or "") == os.path.normcase(_ex_json),
+          u"%r" % (app.macro.path,))
+    check(u"열린 예제는 노드 화면이다", app.mode == "graph")
+
+    # 받은 사람이 고쳐 저장한 뒤 예제를 다시 열어도 고친 것이 남아야 한다
+    with open(_ex_json, "rb") as _f:
+        _edited = json.loads(_f.read().decode("utf-8"))
+    _edited["name"] = u"내가 고친 예제"
+    with open(_ex_json, "wb") as _f:
+        _f.write(json.dumps(_edited, ensure_ascii=False).encode("utf-8"))
+    check(u"이미 있으면 다시 열기만 한다", app.open_example("FirstMacro") is True)
+    check(u"이미 있는 것을 덮어쓰지 않는다",
+          app.macro.data.get("name") == u"내가 고친 예제",
+          u"%r" % (app.macro.data.get("name"),))
+    with open(_ex_src, "rb") as _f:
+        check(u"원본 예제는 그대로다", _f.read() == _ex_original)
+
+    os.makedirs(os.path.join(_ex_macros, "NotExample"))
+    check(u"없는 예제는 열지 않는다", app.open_example("NoSuchExample") is False)
+finally:
+    app._confirm_discard = _real_confirm
+    macro_editor.MACROS_DIR = _saved_macros_dir
+    shutil.rmtree(_ex_tmp, ignore_errors=True)
+
+check(u"exe 가 아니면 관리자 권한으로 다시 띄우지 않는다",
+      macro_editor.paths.FROZEN is False
+      and macro_editor._relaunch_elevated() is False)
+check(u"도움말에 예제 열기가 있다", u"예제 매크로 열기" in macro_editor.SHORTCUT_HELP)
+
+
 print("")
 print("=" * 62)
 print("passed %d / %d" % (len(PASS), len(PASS) + len(FAIL)))
+if SKIP:
+    print(u"건너뜀 %d (검증하지 않음): %s" % (len(SKIP), u", ".join(SKIP)))
 try:
     root.destroy()
 except Exception:
     pass
 editor_settings.PATH = _real_settings_path
+shutil.rmtree(_macros_tmp, ignore_errors=True)
 shutil.rmtree(_settings_tmp, ignore_errors=True)
 shutil.rmtree(_runlog_tmp, ignore_errors=True)
 if FAIL:

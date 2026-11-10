@@ -272,7 +272,7 @@ check("label이 있으면 우선 표시",
 section("기존 예제 매크로 호환성")
 
 example = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                       "..", "..", "Macros", "Example", "macro.json")
+                       "testdata", "Example", "macro.json")
 example = os.path.normpath(example)
 if os.path.exists(example):
     ex = model.Macro.load(example)

@@ -1,0 +1,87 @@
+{
+  "name": "첫 예제 - 화면 색 확인",
+  "version": 2,
+  "format": "graph",
+  "settings": {
+    "screen": 0,
+    "defaultSimilarity": 0.9,
+    "defaultTimeout": 10,
+    "stepDelay": 0,
+    "maxSteps": 200,
+    "maxSeconds": 60
+  },
+  "entry": "n1",
+  "nodes": [
+    {
+      "type": "log",
+      "label": "시작 알림",
+      "message": "예제를 시작합니다. 이 매크로는 마우스와 키보드를 건드리지 않습니다.",
+      "id": "n1",
+      "ui": { "x": 60, "y": 60 }
+    },
+    {
+      "type": "repeat",
+      "label": "3번 반복",
+      "times": 3,
+      "id": "n2",
+      "ui": { "x": 60, "y": 200 }
+    },
+    {
+      "type": "log",
+      "label": "반복 본문",
+      "message": "  0.5초씩 쉬는 중...",
+      "id": "n3",
+      "ui": { "x": 380, "y": 200 }
+    },
+    {
+      "type": "wait",
+      "label": "0.5초 대기",
+      "seconds": 0.5,
+      "id": "n4",
+      "ui": { "x": 700, "y": 200 }
+    },
+    {
+      "type": "if",
+      "label": "화면 (100, 100) 이 밝은 색인가",
+      "condition": {
+        "type": "colorMatches",
+        "point": [100, 100],
+        "rgb": [255, 255, 255],
+        "tolerance": 60
+      },
+      "id": "n5",
+      "ui": { "x": 60, "y": 380 }
+    },
+    {
+      "type": "log",
+      "label": "참일 때",
+      "message": "화면 (100, 100) 은 흰색에 가깝습니다.",
+      "id": "n6",
+      "ui": { "x": 380, "y": 340 }
+    },
+    {
+      "type": "log",
+      "label": "거짓일 때",
+      "message": "화면 (100, 100) 은 흰색이 아닙니다.",
+      "id": "n7",
+      "ui": { "x": 380, "y": 480 }
+    },
+    {
+      "type": "log",
+      "label": "끝 알림",
+      "message": "예제가 끝났습니다. 노드를 눌러 오른쪽 속성을 바꿔 보세요.",
+      "id": "n8",
+      "ui": { "x": 700, "y": 400 }
+    }
+  ],
+  "links": [
+    { "from": "n1", "pin": "next", "to": "n2" },
+    { "from": "n2", "pin": "body", "to": "n3" },
+    { "from": "n3", "pin": "next", "to": "n4" },
+    { "from": "n2", "pin": "completed", "to": "n5" },
+    { "from": "n5", "pin": "true", "to": "n6" },
+    { "from": "n5", "pin": "false", "to": "n7" },
+    { "from": "n6", "pin": "next", "to": "n8" },
+    { "from": "n7", "pin": "next", "to": "n8" }
+  ]
+}

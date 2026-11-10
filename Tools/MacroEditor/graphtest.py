@@ -293,7 +293,7 @@ g.entry = loop["id"]
 g.connect(loop["id"], "body", body["id"])
 g.connect(loop["id"], "completed", after["id"])
 _wpath = save_graph(g, "while_missing")
-shutil.copyfile(os.path.join(PROJECT, "Macros", "Example", "never_matches.png"),
+shutil.copyfile(os.path.join(HERE, "testdata", "Example", "never_matches.png"),
                 os.path.join(os.path.dirname(_wpath), "never_matches.png"))
 code, lines, _ = run_graph(g, "while_missing")
 check("이미지가 없으면 첫 판정에서 나가지 않고 반복",
@@ -366,7 +366,7 @@ check("충돌한 반복은 실행되지 않음", code != 0, u"exit=%s" % code)
 
 section("11. 트리 형식 하위 호환")
 
-example = os.path.join(PROJECT, "Macros", "Example", "macro.json")
+example = os.path.join(HERE, "testdata", "Example", "macro.json")
 if os.path.exists(example):
     cmd = [JAVA, "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8",
            "-jar", JAR, "-r", RUNNER, "-c", "--", example]
@@ -388,11 +388,11 @@ errors, warnings = converted.validate()
 check("변환 결과에 정의 오류 없음", not errors, "%r" % (errors,))
 check("노드가 생성됨", len(converted.nodes) > 0, u"%d개" % len(converted.nodes))
 check("시작 노드 지정됨", converted.entry is not None)
-shutil.copyfile(os.path.join(PROJECT, "Macros", "Example", "never_matches.png"),
+shutil.copyfile(os.path.join(HERE, "testdata", "Example", "never_matches.png"),
                 os.path.join(WORK, "_conv.png"))
 folder = os.path.join(WORK, "converted")
 os.makedirs(folder)
-shutil.copyfile(os.path.join(PROJECT, "Macros", "Example", "never_matches.png"),
+shutil.copyfile(os.path.join(HERE, "testdata", "Example", "never_matches.png"),
                 os.path.join(folder, "never_matches.png"))
 with open(os.path.join(folder, "macro.json"), "wb") as f:
     f.write(json.dumps(converted.data, ensure_ascii=False, indent=2).encode("utf-8"))
@@ -434,7 +434,7 @@ n = img_callee.add_node({"type": "waitImage", "image": "own.png", "timeout": 1,
 mark = log_node(img_callee, "SUB_RAN", 0, 100)
 img_callee.connect(n["id"], "next", mark["id"])
 sub_path = save_graph(img_callee, "WithImage")
-shutil.copyfile(os.path.join(PROJECT, "Macros", "Example", "never_matches.png"),
+shutil.copyfile(os.path.join(HERE, "testdata", "Example", "never_matches.png"),
                 os.path.join(os.path.dirname(sub_path), "own.png"))
 
 g = graph_model.Graph(graph_model.blank(u"이미지 호출자"))
@@ -548,7 +548,7 @@ def failing_node(graph, x=0, y=0, **extra):
 def with_noise(graph, name):
     """never_matches.png 를 쓰는 매크로를 저장한다."""
     path = save_graph(graph, name)
-    shutil.copyfile(os.path.join(PROJECT, "Macros", "Example", "never_matches.png"),
+    shutil.copyfile(os.path.join(HERE, "testdata", "Example", "never_matches.png"),
                     os.path.join(os.path.dirname(path), "never_matches.png"))
     return path
 
@@ -1495,7 +1495,7 @@ _outsider = save_family(
     [{"id": "o1", "type": "call", "macro": "Fam/OpenMenu"}],
     settings={"maxSteps": 100, "maxSeconds": 60})
 
-shutil.copyfile(os.path.join(PROJECT, "Macros", "Example", "never_matches.png"),
+shutil.copyfile(os.path.join(HERE, "testdata", "Example", "never_matches.png"),
                 os.path.join(MACROS, "Fam", "shared.png"))
 
 _code, _lines, _text = run_graph_path(_parent)
@@ -1858,7 +1858,7 @@ section(u"32. 감시 매크로 (handlers / watch)")
 
 # 화면 상태와 무관하게 결과가 정해지는 감시 조건을 쓴다.
 # never_matches.png 는 어디에도 없으므로 '없으면' 은 늘 참, '있으면' 은 늘 거짓.
-_NEVER = os.path.join(PROJECT, "Macros", "Example", "never_matches.png")
+_NEVER = os.path.join(HERE, "testdata", "Example", "never_matches.png")
 W_ALWAYS = {"type": "imageMissing", "image": "never.png",
             "region": [0, 0, 300, 300]}
 W_NEVER = {"type": "imageExists", "image": "never.png",
@@ -2323,7 +2323,7 @@ _g, _m = pause_macro(u"이미지 대기", [
     "A", {"type": "waitImage", "image": "never_matches.png", "timeout": 3,
           "onFail": "continue"}, "B"])
 _path = save_graph(_g, "PauseImage")
-shutil.copyfile(os.path.join(PROJECT, "Macros", "Example", "never_matches.png"),
+shutil.copyfile(os.path.join(HERE, "testdata", "Example", "never_matches.png"),
                 os.path.join(os.path.dirname(_path), "never_matches.png"))
 _run = LiveRun(_path)
 _t_a = _run.wait_for("MARK:A")

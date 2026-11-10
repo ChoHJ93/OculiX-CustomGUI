@@ -5,6 +5,7 @@
 않는다.
 
 * 프로젝트 루트는 **이 파일의 위치**에서 계산한다 (Tools\\MacroEditor 의 두 단계 위).
+  실행 파일 배포본에서는 exe 가 놓인 폴더다.
 * Java 와 OculiX JAR 은 아래 순서로 찾고, 첫 번째로 실제 있는 것을 쓴다.
 
     Java   1. 편집기 설정 (도구 > 환경 점검 에서 고른 값)
@@ -26,12 +27,22 @@ import glob
 import os
 import shutil
 
+import sys
+
 import settings
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROJECT = os.path.normpath(os.path.join(HERE, "..", ".."))
+# 실행 파일로 묶은 배포본(PyInstaller)에서는 이 파일이 exe 안쪽 폴더에 들어가
+# 있어서 위치가 기준이 되지 못한다. 그때는 exe 가 놓인 폴더가 프로젝트 루트다
+# (Scripts\, Macros\, Runtime\ 이 exe 옆에 있다).
+FROZEN = bool(getattr(sys, "frozen", False))
+if FROZEN:
+    PROJECT = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    PROJECT = os.path.normpath(os.path.join(HERE, "..", ".."))
 
 MACROS_DIR = os.path.join(PROJECT, "Macros")
+EXAMPLES_DIR = os.path.join(PROJECT, "Examples")
 LOGS_DIR = os.path.join(PROJECT, "Logs")
 COMMON_DIR = os.path.join(PROJECT, "Scripts", "Common")
 RUNTIME_DIR = os.path.join(PROJECT, "Runtime")
