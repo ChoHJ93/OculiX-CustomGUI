@@ -89,6 +89,16 @@
 | `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`). tkinter 비의존 |
 | `widgets.py` | 공용 위젯: `Tooltip`/`tip`, `MenuBar`(다크 메뉴 막대), `SearchPalette`+`filter_items`, `dark_titlebar` |
 | `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` | 테스트. 9절 참조 |
+| `testdata\Example\` | 테스트가 읽는 매크로와 이미지 (트리 형식 예제, `never_matches.png`). 사용자의 `Macros\` 대신 이것을 쓴다 |
+
+### 배포에 딸린 것
+
+| 위치 | 책임 |
+|---|---|
+| `Examples\<이름>\macro.json` | 함께 배포하는 예제. 편집기 [파일 > 예제 매크로 열기] (`open_example`) 가 `Macros\` 로 **복사한 뒤** 연다. 같은 이름이 있으면 덮어쓰지 않고 있는 것을 연다. 입력을 보내는 노드를 넣지 않는다 (`guitest` 가 확인) |
+| `Tools\Build\build-release.ps1` | Python 없이 도는 배포본 빌드 (PyInstaller, 폴더형). 저장소 밖 가상환경에 설치하고 `dist\OculixMacroEditor\` 와 zip 을 만든다. `build\`, `dist\` 는 git 제외 |
+| `Tools\Build\release-files\` | 배포본에만 들어가는 안내문 (`README.txt`, `Runtime\README.txt`) |
+| `README.md` | 받는 사람용 설치·첫 실행 안내. 메뉴·노드 이름을 적었으므로 그 이름을 바꾸면 여기도 고친다 |
 
 ### Scripts\Tests — 검증용 `.sikuli` 와 테스트 대상 창
 
@@ -234,7 +244,7 @@ resolve_macro_ref → 하위 매크로 소유 검사(family_root, 파일 위치 
 | 구역 | 대표 메서드 |
 |---|---|
 | 레이아웃·패널 | `_build_menu`(`widgets.MenuBar`), `_build_toolbar`, `_build_status`, `_build_body`, `_panel_*`, `_save_*_state` / `_restore_*_state` |
-| 환경·도움말·최근 파일 | `_check_environment`, `environment_blocked`, `show_environment`, `show_shortcuts`(`SHORTCUT_HELP`), `_note_recent`, `recent_macros` |
+| 환경·도움말·최근 파일·예제 | `_check_environment`, `environment_blocked`, `show_environment`, `show_shortcuts`(`SHORTCUT_HELP`), `_note_recent`, `recent_macros`, `example_macros`, `open_example` |
 | 실행 취소 | `mark_dirty` → `_schedule_history` → `_commit_history`; `undo`, `redo`, `_restore_snapshot`, `_sync_history_owner` |
 | 노드 검색·찾기 | `open_node_palette`, `node_palette_items`, `add_from_palette`, `open_node_finder`, `reveal_node` |
 | 매크로 라이브러리 | `refresh_library`, `insert_call_node`, 끌어다 놓기, `rename_macro`(호출 참조 갱신 `_rewrite_call_refs`), `duplicate_macro`, `delete_macro` |
@@ -358,11 +368,15 @@ undo() / redo()
 | 파일 | 대상 | 필요한 것 | 입력을 보내나 |
 |---|---|---|---|
 | `selftest.py` | 스키마·데이터 모델·검증 규칙·변환 계산 (GUI 없음) | 없음 | 아니오 |
-| `guitest.py` | 편집기 코드 경로. 위젯 생성 함수를 직접 부름 (창은 띄우지 않음) | tkinter. `Macros\Example` 을 읽는다 | 아니오 |
+| `guitest.py` | 편집기 코드 경로. 위젯 생성 함수를 직접 부름 (창은 띄우지 않음) | tkinter | 아니오 |
 | `scaletest.py` | 해상도 대응. RunMacro 를 `--simulate-*` 로 실제 실행 | Java + OculiX | **아니오** (게임 켜 둬도 됨) |
 | `graphtest.py` | 그래프 실행 전체를 실제 OculiX 로 | Java + OculiX, 화면보호기 꺼짐 | **예** — 게임을 끄고 돌린다 |
 | `Scripts\Tests\GuiAutomationTest.sikuli` | OculiX 기본 기능 20항목 | `TestTarget.ps1` 창 | 예 |
 
+* 테스트는 사용자의 `Macros\` 에 기대지 않는다 (git 밖이라 새로 받은 사람에게는 없다).
+  `guitest` 는 `testdata\Example` 과 직접 만든 호출 예시로 임시 매크로 폴더를 채워
+  `macro_editor.MACROS_DIR` 로 삼는다 (`MACROS_TEST`). 실제 `Macros\RunHyperV` 의 이미지가
+  필요한 썸네일 검사만 예외이고, 없으면 `[SKIP]` 으로 적고 끝줄에 건너뜀 수를 낸다.
 * `graphtest.py` 의 글자 인식 실측은 `Scripts\Tests\TestTarget.ps1` / `OcrTarget.ps1` 창이 떠 있을 때만
   돌고, 없으면 **건너뛴 채 통과**로 끝난다. 결과의 건너뜀 수를 확인한다.
 * 무엇을 고쳤을 때 무엇을 돌리는지:
@@ -385,7 +399,9 @@ undo() / redo()
 
 | 값 | 어떻게 정해지나 |
 |---|---|
-| 프로젝트 루트 | `paths.PROJECT` — `Tools\MacroEditor` 의 두 단계 위. `runner`, `macro_editor`, 테스트가 이것을 쓴다 |
+| 프로젝트 루트 | `paths.PROJECT` — `Tools\MacroEditor` 의 두 단계 위. 실행 파일 배포본(`paths.FROZEN`)에서는 **exe 가 놓인 폴더**. `runner`, `runlog`, `macro_editor`, 테스트가 이것을 쓴다 |
+| 편집기 설정 `layout.json` | `settings.PATH` — `OCULIX_EDITOR_SETTINGS` → 소스 실행이면 `Tools\MacroEditor\`, 배포본이면 exe 옆 |
+| 예제 | `paths.EXAMPLES_DIR` — `<프로젝트>\Examples` |
 | `Scripts\Common` (엔진 쪽) | `RunMacro.py` / `ReadPixel.py` 의 `_add_common_to_path` — `getBundlePath()` → `__file__` → `sys.argv[0]` 순서로 `.sikuli` 위치를 얻어 계산 |
 | Java | `paths.java()` — 편집기 설정 → `OCULIX_JAVA` → `Runtime\*\bin\java.exe` → `JAVA_HOME` → PATH → `D:\Apps\jdk-*` |
 | OculiX IDE JAR | `paths.ide_jar()` — 편집기 설정 → `OCULIX_JAR` → `Runtime\oculixide-*.jar` → `D:\Apps\oculixide-*.jar` |
@@ -395,6 +411,12 @@ undo() / redo()
 * `runner.JAVA` / `runner.IDE_JAR` 는 import 시점에 찾은 값이다. 못 찾으면 `None` 이고
   `runner.available()` 이 무엇이 없는지 알려 준다. 환경 점검에서 경로를 바꾸면 `runner.configure()` 가 다시 찾는다.
 * 마지막 `D:\Apps` 는 이 프로젝트가 만들어진 PC 의 위치다 (`paths.LEGACY_DIR`). 설정 없이도 기존 환경이 돌게 하는 예비다.
+* **실행 파일 배포본.** exe 안에는 편집기 모듈과 `graph_model` 이 묶여 있고, 엔진(`Scripts\`)은
+  Java 가 디스크에서 읽으므로 exe 옆에 파일로 둔다. `__file__` 은 `_internal\` 안을 가리키므로
+  새 코드에서 프로젝트 위치를 `__file__` 로 계산하지 말고 `paths.PROJECT` 를 쓴다.
+  exe 는 pythonw 와 같은 매니페스트라 **DPI 비인식**이다 (8절의 좌표계 약속이 그대로 선다).
+  관리자 권한은 `macro_editor._relaunch_elevated` 가 시작할 때 UAC 로 다시 띄워 얻는다
+  (`--noadmin` 으로 건너뜀, 배치 파일의 `noadmin` 과 같은 역할).
 * 아직 고정 경로가 남은 곳: `Scripts\Tests\` 의 일회성 진단 스크립트(`*Probe.sikuli`, `SettleLive.sikuli`)의
   `sys.path.append` 와 머리 주석의 사용 예. 편집기와 실행기는 이것들을 부르지 않는다.
 

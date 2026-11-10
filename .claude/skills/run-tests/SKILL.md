@@ -72,7 +72,7 @@ Select-String -Path $env:TEMP\guitest.txt -Pattern 'FAIL|Traceback|passed'
 | 증상 | 원인 |
 |---|---|
 | `scaletest` 의 "영역…" 항목들과 "시스템 DPI 120 으로 돈다" 가 함께 실패, 로그에 `시스템 DPI 144` | 주 모니터나 배율이 문서의 기준(2560x1440 @125%)과 다르다. 로그온 시점의 DPI 가 다른 모니터 것 |
-| `guitest` 의 "호출하는 매크로를 찾음 (CallDemo)" | `Macros\CallDemo` 가 없다. `Macros\` 는 git 밖의 사용자 데이터라 PC 마다 다르다 |
+| `guitest` 끝줄에 `건너뜀 1 … 노드 썸네일 그리기` | `Macros\RunHyperV` 의 이미지가 없다 (git 밖의 사용자 데이터). 실패가 아니지만 썸네일 그리기는 검증되지 않았다. 그 밖의 검사는 `testdata\` 로 돌아서 `Macros\` 와 무관하다 |
 | `graphtest` 전반에 `입력이 전달되지` | 게임(안티치트) 실행 중 |
 | `checkMousePosition: should be L[..] - but is L[..]@S(2)`, `PointerInfo == null` | 화면보호기. 좌표계 문제가 아니다 |
 | 화면 인덱스가 실행마다 다름 | 정상. 주 모니터만 항상 `Screen(0)` |

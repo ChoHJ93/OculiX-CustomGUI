@@ -62,7 +62,13 @@ skill 의 절차가 실제와 어긋나면 (파일 이름이 바뀌었거나 새
 * 화면에 보이는 글은 한국어, 받는 사람이 아는 말로 쓴다. 내부 용어(핀, 프레임, dirty)를 그대로 내보이지 않는다.
 * 새 기능에는 메뉴 항목·단축키·툴팁·도움말(`SHORTCUT_HELP`)과 `guitest` 사례가 함께 간다.
 
-아직 안 된 것: Python 없이 도는 실행 파일 패키징, README·라이선스, 배포용 예제 매크로.
+* 받는 사람용 안내는 루트 `README.md` 다. 메뉴·노드 이름, 설치 절차가 바뀌면 같이 고친다.
+* 예제는 `Examples\` 에 둔다 (`Macros\` 는 비공개). 입력을 보내는 노드를 넣지 않는다.
+* 테스트는 `Macros\` 에 기대지 않는다. 필요한 매크로·이미지는 `Tools\MacroEditor\testdata\` 에 둔다.
+* Python 없이 도는 배포본은 `Tools\Build\build-release.ps1` 로 만든다 (PyInstaller, 폴더형).
+  프로젝트 위치는 `__file__` 이 아니라 `paths.PROJECT` 로 얻는다 — exe 에서는 `__file__` 이 `_internal\` 안이다.
+
+아직 안 된 것: 라이선스 (사용자가 아직 정하지 않았다. 임의로 고르지 않는다), exe 코드 서명, 버전 번호 체계.
 
 # 작업 환경
 
@@ -267,8 +273,11 @@ OculiX 기본 기능이 불편하면 Jython 에서 Java API(`Robot.getPixelColor
 
 ```text
 ├─ CLAUDE.md
+├─ README.md         받는 사람용 설치·첫 실행 안내
 ├─ .claude\skills\   에이전트용 작업 절차 (add-node, run-tests, editor-ui-check, diagnose-run)
 ├─ 매크로 편집기.bat   GUI 편집기 실행 (더블클릭)
+├─ Examples\         함께 배포하는 예제 매크로. 편집기가 Macros\ 로 복사해 연다
+├─ Tools\Build\      실행 파일 배포본 빌드 (build\, dist\ 는 git 제외)
 ├─ Runtime\          (선택, git 제외) 여기에 JDK 나 oculixide-*.jar 를 두면 편집기가 찾아 쓴다
 ├─ Scripts\
 │  ├─ Common\        공용 모듈 (macro_engine, graph_model, scale_runtime, pixel_util, window_util)

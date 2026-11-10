@@ -177,7 +177,34 @@ D:\Programming\Oculix-Automation\
    └─ env-backup-2026-08-15.txt                     환경변수 변경 전 백업
 ```
 
+## 배포본 빌드 도구 — 2026-11-10
+
+Python 없이 도는 배포본(`Tools\Build\build-release.ps1`)을 만들 때만 쓴다. 편집기 실행에는 필요 없다.
+
+```text
+도구       : PyInstaller 6.22.3 (그 시점 PyPI 의 최신), contrib hooks 2026.10
+출처       : PyPI (pip install pyinstaller==6.22.3)
+설치 위치  : %LOCALAPPDATA%\OculixMacroEditor\build-venv   (저장소 밖 가상환경)
+함께 설치됨: altgraph 0.17.5, packaging 26.3, pefile 2024.8.26, pywin32-ctypes 0.2.3, setuptools 84.2.1
+빌드 Python: 3.13.7
+결과       : dist\OculixMacroEditor\ 25.9MB, zip 11.3MB
+```
+
+* 패키지 해시는 고정하지 않았다 (버전만 고정). pip 가 PyPI 에서 받은 그대로다.
+* exe 의 매니페스트는 pythonw.exe 와 같다 (`asInvoker`, DPI 설정 없음). 띄워서 잰 값도
+  `GetProcessDpiAwareness` = 0 (비인식) 으로, 편집기 좌표 계산의 전제와 맞는다.
+* 확인한 것: exe 가 `--noadmin` 으로 떠서 창을 만들고 `WM_CLOSE` 로 정상 종료(코드 0),
+  `layout.json` 이 exe 옆에 생김.
+* **확인하지 않은 것**: exe 에서 F5 로 매크로를 실제 실행하는 것, UAC 재실행 경로(승인·거절),
+  Python 이 없는 다른 PC 에서의 실행, 백신 오탐 여부. exe 는 서명되지 않았다.
+
 ## 테스트 결과
+
+2026-11-10 (`feature/release-ux`, 예제·배포본 작업 뒤): `selftest` 159/159, `guitest` 728/728.
+추적 대상 파일만 새 폴더에 풀어 (`Macros\` 없음) 돌리면 `selftest` 159/159, `guitest` 716/716 +
+건너뜀 1 (노드 썸네일 그리기 — `Macros\RunHyperV` 이미지 필요). 같은 폴더에서
+`Examples\FirstMacro` 를 RunMacro 로 실행해 `노드 11회 실행, 실패 0 -> OK`.
+`graphtest` 는 예제 경로(`testdata\Example`)만 바꿨고 **다시 돌리지 않았다** (실제 입력을 보낸다).
 
 `Test Script` : `Scripts\Tests\GuiAutomationTest.sikuli`
 `Test Result` : **2026-08-16 재검증 결과 20개 전부 PASS** (`ALL_TESTS_PASSED`)
