@@ -27,7 +27,38 @@ import sys
 import os
 import json
 
-sys.path.append("D:\\Programming\\Oculix-Automation\\Scripts\\Common")
+
+def _add_common_to_path():
+    """Scripts/Common 을 import 경로에 넣는다.
+
+    설치 위치를 코드에 적지 않고 이 .sikuli 폴더의 위치에서 계산한다.
+    OculiX 가 실행 중인 스크립트에 넣어 주는 getBundlePath() 를 먼저 보고,
+    안 되면 __file__ 과 sys.argv[0] 을 차례로 본다.
+    """
+    guesses = []
+    try:
+        guesses.append(getBundlePath())
+    except Exception:
+        pass
+    try:
+        guesses.append(os.path.dirname(os.path.abspath(__file__)))
+    except NameError:
+        pass
+    if sys.argv and sys.argv[0]:
+        guesses.append(os.path.abspath(sys.argv[0]))
+        guesses.append(os.path.dirname(os.path.abspath(sys.argv[0])))
+    for bundle in guesses:
+        if not bundle:
+            continue
+        common = os.path.normpath(os.path.join(bundle, "..", "..", "Common"))
+        if os.path.isfile(os.path.join(common, "macro_engine.py")):
+            if common not in sys.path:
+                sys.path.append(common)
+            return common
+    raise ImportError("Scripts/Common not found from %r" % (guesses,))
+
+
+_add_common_to_path()
 import macro_engine
 
 

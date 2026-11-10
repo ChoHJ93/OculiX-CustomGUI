@@ -5,7 +5,8 @@ Add-Type -AssemblyName System.Drawing
 # 라벨마다 화면 좌표와 기대 문자열을 파일로 내보내고, 클릭을 기록한다.
 # 매크로가 "설정" 을 찾아 클릭했을 때 정말 그 라벨이 눌렸는지 대조하기 위한 것이다.
 
-$STATE = "D:\Programming\Oculix-Automation\Logs\ocr_target.txt"
+$ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$STATE = Join-Path $ProjectRoot "Logs\ocr_target.txt"
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "OCR Test Target"

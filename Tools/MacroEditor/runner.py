@@ -10,13 +10,25 @@ import os
 import subprocess
 import threading
 
-JAVA = r"D:\Apps\jdk-21.0.12+8\bin\java.exe"
-IDE_JAR = r"D:\Apps\oculixide-4.0.0-windows.jar"
-PROJECT = r"D:\Programming\Oculix-Automation"
+import paths
 
-RUN_MACRO = os.path.join(PROJECT, "Scripts", "Runner", "RunMacro.sikuli")
-CAPTURE_REGION = os.path.join(PROJECT, "Scripts", "Tests", "CaptureRegion.sikuli")
-READ_PIXEL = os.path.join(PROJECT, "Scripts", "Tests", "ReadPixel.sikuli")
+PROJECT = paths.PROJECT
+RUN_MACRO = paths.RUN_MACRO
+CAPTURE_REGION = paths.CAPTURE_REGION
+READ_PIXEL = paths.READ_PIXEL
+
+# 경로는 코드에 적어 두지 않는다. 찾는 순서는 paths 모듈 설명 참조.
+# 못 찾았으면 None 이고, 그때는 available() 이 무엇이 없는지 알려 준다.
+JAVA = paths.java()
+IDE_JAR = paths.ide_jar()
+
+
+def configure(config=None):
+    """Java / JAR 위치를 다시 찾는다. 환경 점검에서 경로를 바꾼 뒤 부른다."""
+    global JAVA, IDE_JAR
+    JAVA = paths.java(config)
+    IDE_JAR = paths.ide_jar(config)
+    return JAVA, IDE_JAR
 
 # 한글 로그가 Jython의 ascii stdout에서 죽지 않게 하려면 필수
 _ENCODING_FLAGS = ["-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8"]
@@ -26,9 +38,15 @@ _NO_WINDOW = 0x08000000
 
 
 def available():
-    """OculiX와 JDK가 제자리에 있는지."""
-    missing = [p for p in (JAVA, IDE_JAR) if not os.path.exists(p)]
+    """OculiX와 JDK를 찾았는지. (됨?, 없는 것의 이름 목록)"""
+    missing = [name for name, path in ((u"Java (java.exe)", JAVA),
+                                       (u"OculiX IDE JAR", IDE_JAR))
+               if not path or not os.path.exists(path)]
     return (not missing), missing
+
+
+NOT_READY = (u"Java 또는 OculiX JAR 을 찾지 못했습니다. "
+             u"[도구 > 환경 점검] 에서 위치를 지정하세요.")
 
 
 def _command(script, args):
@@ -41,6 +59,10 @@ def _command(script, args):
 
 def _run_blocking(script, args, on_line=None, timeout=300):
     """OculiX를 돌리고 (exit_code, 출력줄 목록)을 반환."""
+    if not available()[0]:
+        if on_line:
+            on_line(NOT_READY)
+        return 127, [NOT_READY]
     cmd = _command(script, args)
     lines = []
     try:
@@ -88,6 +110,10 @@ class Job(object):
         self._thread.start()
 
     def _work(self):
+        if not available()[0]:
+            self.on_line(NOT_READY)
+            self.on_done(127)
+            return
         cmd = _command(self.script, self.args)
         try:
             self._proc = subprocess.Popen(

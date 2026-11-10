@@ -5,9 +5,36 @@
 # 사용: ... -r ReadPixel.sikuli -c -- <x> <y>
 
 from sikuli import *
+import os
 import sys
 
-sys.path.append("D:\\Programming\\Oculix-Automation\\Scripts\\Common")
+
+def _add_common_to_path():
+    """Scripts/Common 을 이 .sikuli 폴더의 위치에서 찾는다 (RunMacro.py 와 같은 방식)."""
+    guesses = []
+    try:
+        guesses.append(getBundlePath())
+    except Exception:
+        pass
+    try:
+        guesses.append(os.path.dirname(os.path.abspath(__file__)))
+    except NameError:
+        pass
+    if sys.argv and sys.argv[0]:
+        guesses.append(os.path.abspath(sys.argv[0]))
+        guesses.append(os.path.dirname(os.path.abspath(sys.argv[0])))
+    for bundle in guesses:
+        if not bundle:
+            continue
+        common = os.path.normpath(os.path.join(bundle, "..", "..", "Common"))
+        if os.path.isfile(os.path.join(common, "pixel_util.py")):
+            if common not in sys.path:
+                sys.path.append(common)
+            return common
+    raise ImportError("Scripts/Common not found from %r" % (guesses,))
+
+
+_add_common_to_path()
 import pixel_util
 
 if len(sys.argv) < 3:

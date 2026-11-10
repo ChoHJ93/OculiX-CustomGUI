@@ -3841,6 +3841,264 @@ finally:
     shutil.rmtree(_lo_tmp, ignore_errors=True)
 
 
+# ------------------------------------------------------------ 실행 취소
+
+section(u"실행 취소 / 다시 실행")
+
+app.macro = model.Macro(graph_model.blank(u"되돌리기"))
+app.current_path = None
+app.apply_mode()
+_uc = app.canvas_view
+_um = app.macro
+check(u"새 매크로는 되돌릴 것이 없다", not app.history.can_undo())
+check(u"되돌릴 것이 없으면 이유를 알린다",
+      app.undo() is False and u"되돌릴 것이 없습니다" in app.status.get(),
+      app.status.get())
+
+_u1 = _uc.add_node("log", 100, 100)["id"]
+check(u"수정하면 기록이 예약된다", app._history_job is not None)
+app._commit_history()                 # 입력이 잠잠해진 뒤를 흉내 낸다
+_u2 = _uc.add_node("wait", 400, 100)["id"]
+app._commit_history()
+check(u"되돌릴 수 있게 된다", app.history.can_undo())
+check(u"툴바 버튼이 켜진다", str(app.undo_button.cget("state")) == "normal")
+
+check(u"실행 취소가 됐다고 알린다", app.undo() is True)
+check(u"마지막 노드만 사라진다",
+      [n["id"] for n in app.graph.nodes] == [_u1],
+      u"%r" % ([n["id"] for n in app.graph.nodes],))
+check(u"매크로 객체는 그대로다 (기록이 이어진다)", app.macro is _um)
+check(u"캔버스가 새 그래프를 본다", app.canvas_view.graph is app.graph)
+check(u"되돌린 뒤에는 수정됨으로 본다", app.macro.dirty is True)
+check(u"다시 실행 버튼이 켜진다", str(app.redo_button.cget("state")) == "normal")
+
+app.redo()
+check(u"다시 실행하면 노드가 돌아온다",
+      [n["id"] for n in app.graph.nodes] == [_u1, _u2])
+app.undo()
+app.undo()
+check(u"끝까지 되돌리면 빈 그래프", app.graph.nodes == [])
+app.redo()
+app.redo()
+
+# 기록을 끊기 전에 Ctrl+Z 를 눌러도 방금 한 일이 되돌려진다
+app.graph.node(_u1)["label"] = u"바꾼 이름"
+app.mark_dirty()
+app.undo()
+check(u"아직 기록되지 않은 수정도 되돌린다",
+      app.graph.node(_u1).get("label") != u"바꾼 이름")
+app.redo()
+check(u"그 수정도 다시 실행된다",
+      app.graph.node(_u1).get("label") == u"바꾼 이름")
+
+app.canvas_view.set_selection([_u1], active=_u1)
+app.graph.node(_u2)["label"] = u"둘째"
+app.mark_dirty()
+app.undo()
+check(u"되돌려도 선택이 유지된다", app.canvas_view.selected_node == _u1)
+
+app.canvas_view._drag_node = _u1          # 끄는 도중
+app.mark_dirty()
+app._commit_history()
+check(u"끄는 동안에는 기록을 끊지 않는다", app._history_job is not None)
+app.canvas_view._drag_node = None
+app._cancel_history_job()
+
+app.macro = model.Macro(graph_model.blank(u"다른 매크로"))
+app.apply_mode()
+check(u"다른 매크로를 열면 기록을 비운다",
+      not app.history.can_undo() and not app.history.can_redo())
+
+# 트리 형식도 같은 방식으로 되돌린다
+app.macro = model.Macro(model.Macro.blank(u"트리 되돌리기"))
+app.current_path = None
+app.apply_mode()
+app.add_step("log")
+app._commit_history()
+check(u"트리에 단계가 추가됐다", app.macro.count() == 1)
+app.undo()
+check(u"트리 형식도 되돌린다", app.macro.count() == 0 and app.mode == "tree")
+
+
+# --------------------------------------------------------- 노드 검색 / 찾기
+
+section(u"노드 검색 팔레트와 찾기")
+
+import widgets as editor_widgets
+
+app.macro = model.Macro(graph_model.blank(u"팔레트"))
+app.current_path = None
+app.apply_mode()
+_pc = app.canvas_view
+_items = app.node_palette_items()
+_kinds = set(value[1] for _t, _e, value in _items if value[0] == "node")
+check(u"팔레트에 모든 노드 종류가 있다", _kinds == set(schema.STEP_TYPES),
+      u"%r" % (sorted(set(schema.STEP_TYPES) - _kinds),))
+check(u"라이브러리 매크로도 호출로 고를 수 있다",
+      any(value[0] == "call" for _t, _e, value in _items))
+
+_hit = editor_widgets.filter_items(_items, u"클릭")
+check(u"이름 일부로 걸러진다",
+      _hit and all(u"클릭" in (t + e) for t, e, _v in _hit))
+check(u"낱말 순서와 무관하게 모두 들어 있어야 한다",
+      editor_widgets.filter_items([(u"이미지 클릭", u"마우스", 1),
+                                   (u"이미지 대기", u"화면", 2)],
+                                  u"마우스 이미지") == [(u"이미지 클릭", u"마우스", 1)])
+check(u"제목이 질의로 시작하는 것이 앞에 온다",
+      editor_widgets.filter_items([(u"반복 중단", u"", 1), (u"중단", u"", 2)],
+                                  u"중단")[0][2] == 2)
+check(u"빈 질의는 전부 보여 준다",
+      len(editor_widgets.filter_items(_items, u"  ")) == len(_items))
+check(u"없는 이름은 아무것도 안 나온다",
+      editor_widgets.filter_items(_items, u"zzzz없는노드") == [])
+
+_pn = app.add_from_palette(("node", "wait"), at=(640, 480))
+check(u"고른 노드가 그 자리에 놓인다",
+      _pn is not None and _pn["type"] == "wait"
+      and (_pn["ui"]["x"], _pn["ui"]["y"]) == (640, 480),
+      u"%r" % (_pn,))
+_pcall = app.add_from_palette(("call", "Example"), at=(900, 480))
+check(u"호출을 고르면 호출 노드가 된다",
+      _pcall is not None and _pcall["type"] == "call"
+      and _pcall.get("macro") == "Example")
+
+_found = app.node_finder_items()
+check(u"찾기 목록에 노드가 전부 나온다",
+      set(v for _t, _e, v in _found) == set(n["id"] for n in app.graph.nodes))
+_pc.reset_view()
+_far = _pc.add_node("log", 5000, 5000)["id"]
+_pc.set_selection([])
+check(u"찾은 노드로 이동하고 고른다",
+      app.reveal_node(_far) is True and _pc.selected_node == _far)
+_fx0, _fy0, _fx1, _fy1 = _pc.node_rect(app.graph.node(_far))
+root.update_idletasks()
+check(u"그 노드가 화면 안에 들어온다", _fx1 > 0 and _fy1 > 0 and _fx0 < 5000)
+check(u"없는 노드는 이유를 알린다",
+      app.reveal_node("n99999") is False and u"없는 노드" in app.status.get())
+
+app.macro = model.Macro(model.Macro.blank(u"트리"))
+app.apply_mode()
+check(u"트리 모드에서는 팔레트를 열지 않는다",
+      app.open_node_palette() is None and u"노드 모드" in app.status.get())
+check(u"트리 모드에서는 찾기를 열지 않는다", app.open_node_finder() is None)
+
+
+# ------------------------------------------------------- 검사 결과 표식
+
+section(u"검사 결과를 노드에 표시")
+
+app.macro = model.Macro(graph_model.blank(u"표식"))
+app.current_path = None
+app.apply_mode()
+_mc = app.canvas_view
+_ok_id = _mc.add_node("log", 100, 100)["id"]
+_bad_id = _mc.add_node("if", 400, 100)["id"]
+app.graph.node(_bad_id).pop("condition", None)      # 조건 없는 분기 = 오류
+app.graph.connect(_ok_id, "next", _bad_id)
+_orphan = _mc.add_node("log", 100, 400)["id"]        # 닿지 않는 노드 = 경고
+_before = len(app._log_buffer)
+check(u"검사가 실패한다", app.validate_macro() is False)
+check(u"오류 노드에 표식이 붙는다", _mc.problems.get(_bad_id) == "err",
+      u"%r" % (_mc.problems,))
+check(u"경고 노드에 표식이 붙는다", _mc.problems.get(_orphan) == "warn",
+      u"%r" % (_mc.problems,))
+check(u"문제없는 노드에는 붙지 않는다", _ok_id not in _mc.problems)
+root.update_idletasks()
+check(u"로그의 노드 id 가 바로가기가 된다",
+      len(app.log.tag_ranges("nodelink")) >= 2)
+_ranges = app.log.tag_ranges("nodelink")
+_linked = set(app.log.get(_ranges[i], _ranges[i + 1])
+              for i in range(0, len(_ranges), 2))
+check(u"바로가기 글자가 노드 id 다", _bad_id in _linked, u"%r" % (_linked,))
+check(u"실행 로그 줄에는 바로가기를 걸지 않는다",
+      not u"[21:16:49] --> click (n31)".startswith(macro_editor.LINKABLE_PREFIXES))
+
+app.graph.node(_bad_id)["condition"] = schema.new_condition("imageExists")
+app.graph.remove_node(_orphan)
+app.validate_macro()
+check(u"다시 검사하면 지운 노드의 표식은 사라진다",
+      _orphan not in _mc.problems, u"%r" % (_mc.problems,))
+_mc.set_problems({_ok_id: "warn"})
+app.macro = model.Macro(graph_model.blank(u"다른 것"))
+app.apply_mode()
+check(u"다른 매크로를 열면 표식을 끌고 오지 않는다",
+      app.canvas_view.problems == {})
+
+
+# ------------------------------------------------- 메뉴 / 최근 파일 / 환경
+
+section(u"메뉴 막대, 최근 매크로, 환경 점검")
+
+check(u"메뉴 막대가 창 안의 위젯이다 (OS 메뉴를 쓰지 않는다)",
+      not root.cget("menu") and isinstance(app.menubar, editor_widgets.MenuBar))
+check(u"메뉴가 여섯 개다",
+      list(app.menubar.menus) == [u"파일", u"편집", u"실행", u"도구",
+                                  u"보기", u"도움말"],
+      u"%r" % (list(app.menubar.menus),))
+
+_rc_tmp = tempfile.mkdtemp(prefix="recent_")
+try:
+    _rc_paths = []
+    for _i in range(3):
+        _folder = os.path.join(_rc_tmp, "M%d" % _i)
+        os.makedirs(_folder)
+        _p = os.path.join(_folder, "macro.json")
+        with open(_p, "wb") as _f:
+            _f.write(json.dumps(graph_model.blank(u"M%d" % _i)).encode("utf-8"))
+        _rc_paths.append(_p)
+    app.config["recent"] = []
+    for _p in _rc_paths:
+        app._note_recent(_p)
+    check(u"최근 것이 맨 앞이다", app.config["recent"][0] == _rc_paths[2])
+    app._note_recent(_rc_paths[0])
+    check(u"다시 열면 앞으로 오고 중복되지 않는다",
+          app.config["recent"] == [_rc_paths[0], _rc_paths[2], _rc_paths[1]])
+    os.remove(_rc_paths[2])
+    check(u"없어진 파일은 목록에 보이지 않는다",
+          [p for _s, p in app.recent_macros()] == [_rc_paths[0], _rc_paths[1]])
+    for _i in range(30):
+        app._note_recent(os.path.join(_rc_tmp, "X%d" % _i, "macro.json"))
+    check(u"목록 길이에 상한이 있다",
+          len(app.config["recent"]) == macro_editor.RECENT_LIMIT)
+    app._fill_recent_menu()
+    check(u"메뉴가 채워진다 (없으면 '(없음)')",
+          app.recent_menu.index("end") is not None)
+    app.config["recent"] = []
+    app.macro = model.Macro.load(_rc_paths[0])
+    app.apply_mode()
+    check(u"매크로를 열면 최근 목록에 오른다",
+          app.config["recent"] == [os.path.abspath(_rc_paths[0])])
+finally:
+    app.config["recent"] = []
+    app.macro = model.Macro(graph_model.blank(u"새 매크로"))
+    app.apply_mode()
+    shutil.rmtree(_rc_tmp, ignore_errors=True)
+
+_env_keep = app.env_results
+try:
+    app.env_results = [{"key": "java", "label": u"Java", "status": "err",
+                        "detail": u"", "hint": u""}]
+    check(u"Java 가 없으면 실행을 막는다", app.environment_blocked() is True)
+    _opened = []
+    _real_show = app.show_environment
+    app.show_environment = lambda: _opened.append(1)
+    app.run_macro()
+    check(u"실행 대신 환경 점검을 띄운다",
+          _opened == [1] and not (app.job and app.job.is_running()))
+    app.show_environment = _real_show
+    app.env_results = [{"key": "screensaver", "label": u"화면보호기",
+                        "status": "warn", "detail": u"", "hint": u""}]
+    check(u"경고만으로는 실행을 막지 않는다", app.environment_blocked() is False)
+finally:
+    app.env_results = _env_keep
+
+app._update_status_info()
+check(u"상태줄에 노드 수와 확대율이 보인다",
+      u"노드" in app.status_info.get() and u"%" in app.status_info.get(),
+      app.status_info.get())
+check(u"저장 전에는 그렇게 적는다", u"저장 안 됨" in app.status_info.get())
+
+
 print("")
 print("=" * 62)
 print("passed %d / %d" % (len(PASS), len(PASS) + len(FAIL)))

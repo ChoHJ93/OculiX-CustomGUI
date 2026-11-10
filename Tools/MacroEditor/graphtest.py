@@ -23,8 +23,14 @@ sys.path.insert(0, os.path.join(PROJECT, "Scripts", "Common"))
 
 import graph_model
 
-JAVA = r"D:\Apps\jdk-21.0.12+8\bin\java.exe"
-JAR = r"D:\Apps\oculixide-4.0.0-windows.jar"
+import paths
+
+# 위치를 코드에 적지 않는다. 찾는 순서는 paths 모듈 설명 참조.
+JAVA = paths.java()
+JAR = paths.ide_jar()
+if not JAVA or not JAR:
+    print("Java / OculiX JAR not found: java=%r jar=%r" % (JAVA, JAR))
+    sys.exit(2)
 RUNNER = os.path.join(PROJECT, "Scripts", "Runner", "RunMacro.sikuli")
 
 PASS = []

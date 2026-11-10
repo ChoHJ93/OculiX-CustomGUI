@@ -9,7 +9,9 @@
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-$StateFile = "D:\Programming\Oculix-Automation\Logs\target_state.txt"
+# Project root is two levels above this script (Scripts\Tests).
+$ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$StateFile = Join-Path $ProjectRoot "Logs\target_state.txt"
 
 $script:clicks     = 0
 $script:keyDowns   = @()

@@ -9,7 +9,11 @@
 import json
 import os
 
-PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "layout.json")
+# 환경 변수 OCULIX_EDITOR_SETTINGS 로 다른 파일을 가리킬 수 있다. 화면 확인용으로
+# 편집기를 잠깐 띄울 때 쓴다 - 그러지 않으면 닫을 때 사용자의 창 크기와 패널
+# 배치를 덮어쓴다 (실제로 그런 사고가 있었다).
+PATH = os.environ.get("OCULIX_EDITOR_SETTINGS") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "layout.json")
 
 DEFAULTS = {
     "geometry": "1320x860",
@@ -17,6 +21,8 @@ DEFAULTS = {
     "expanded": [],          # 프로젝트 트리에서 펼쳐 둔 폴더 경로
     "last_macro": None,
     "notify_on_done": True,  # 실행이 끝나면 Windows 알림
+    "recent": [],            # 최근 연 매크로 경로 (앞이 최신)
+    # "java" / "oculix_jar" 는 환경 점검에서 직접 골랐을 때만 생긴다 (paths 모듈)
 }
 
 

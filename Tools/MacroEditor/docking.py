@@ -87,12 +87,23 @@ class DockManager(object):
             "bottom": ["log"],
         }
 
+    def default_ratios(self):
+        """기본 배치일 때의 분할 비율. 노드 그래프가 가장 넓고 로그가 늘 보인다.
+
+        패널을 옮겨 영역의 패널 수가 달라졌으면 그 영역은 고르게 나눈다.
+        """
+        ratios = {"outer": [0.74], "top": [0.21, 0.73]}
+        if self.layout == self.default_layout():
+            ratios["left"] = [0.27, 0.47]
+        return ratios
+
     def get_layout(self):
         """저장할 레이아웃 정보."""
         data = {"areas": dict((a, list(self.layout[a])) for a in AREAS)}
         sashes = {}
+        ratios = {}
         try:
-            def grab(key, pane):
+            def grab(key, pane, horizontal):
                 if pane is None:
                     return
                 count = len(pane.panes()) - 1
@@ -103,14 +114,22 @@ class DockManager(object):
                 # 다음 실행 때 패널이 다 접힌 채로 뜬다. 그러면 저장하지 않는다.
                 if any(v > 1 for v in values):
                     sashes[key] = values
+                    limit = pane.winfo_width() if horizontal \
+                        else pane.winfo_height()
+                    if limit > 1:
+                        ratios[key] = [round(float(v) / limit, 4)
+                                       for v in values]
 
-            grab("outer", self.outer)
-            grab("top", self.top_row)
+            grab("outer", self.outer, False)
+            grab("top", self.top_row, True)
             for area, pane in self._area_panes.items():
-                grab(area, pane)
+                grab(area, pane, False)
         except tk.TclError:
             pass
         data["sashes"] = sashes
+        # 비율도 함께 적는다. 픽셀만 있으면 창 크기가 달라졌을 때 오른쪽·아래
+        # 패널이 구석으로 밀리고, 그 상태가 다시 저장돼 굳어 버린다.
+        data["ratios"] = ratios
         return data
 
     def set_layout(self, data):
@@ -131,11 +150,17 @@ class DockManager(object):
                     clean[area].append(key)
                     placed.add(key)
         self.layout = clean
-        self.rebuild(sashes=(data or {}).get("sashes"))
+        sashes = (data or {}).get("sashes")
+        ratios = (data or {}).get("ratios")
+        if not sashes and not ratios:
+            # 저장된 배치가 없다 (처음 실행). 그대로 두면 왼쪽 패널들의 요구
+            # 높이에 밀려 실행 로그가 제목줄만 남는다.
+            ratios = self.default_ratios()
+        self.rebuild(sashes=sashes, ratios=ratios)
 
     # ------------------------------------------------------------------ 구축
 
-    def rebuild(self, sashes=None):
+    def rebuild(self, sashes=None, ratios=None):
         if self._building:
             return
         self._building = True
@@ -185,8 +210,9 @@ class DockManager(object):
                     except Exception:
                         pass
 
-            if sashes:
-                self.master.after(60, lambda: self._apply_sashes(sashes))
+            if sashes or ratios:
+                self.master.after(
+                    60, lambda: self._apply_sashes(sashes, ratios=ratios))
         finally:
             self._building = False
         if self.on_change:
@@ -232,20 +258,30 @@ class DockManager(object):
                 return False
         return True
 
-    def _apply_sashes(self, sashes, attempt=0):
-        if not sashes:
+    def _apply_sashes(self, sashes, attempt=0, ratios=None):
+        sashes = sashes or {}
+        ratios = ratios or {}
+        if not sashes and not ratios:
             return
         if not self._panes_ready():
             if attempt < 60:        # 최대 3초 정도 기다린다
-                self.master.after(50,
-                                  lambda: self._apply_sashes(sashes, attempt + 1))
+                self.master.after(
+                    50, lambda: self._apply_sashes(sashes, attempt + 1, ratios))
             return
 
-        def place(pane, values, horizontal):
-            if pane is None or not values:
+        def place(key, pane, horizontal):
+            if pane is None:
                 return
             try:
                 limit = pane.winfo_width() if horizontal else pane.winfo_height()
+                # 비율이 있으면 그쪽이 우선이다. 창 크기가 달라져도 배치가 유지된다.
+                # 비율이 없는 예전 설정 파일은 픽셀 값을 그대로 쓴다.
+                if ratios.get(key):
+                    values = [float(r) * limit for r in ratios[key]]
+                else:
+                    values = sashes.get(key)
+                if not values:
+                    return
                 count = len(pane.panes()) - 1
                 for index, value in enumerate(values):
                     if index >= count:
@@ -253,13 +289,13 @@ class DockManager(object):
                     # 창이 저장 당시보다 작아졌을 수 있다. 범위 안으로 당겨 준다.
                     value = max(24, min(int(value), max(24, limit - 24)))
                     pane.sashpos(index, value)
-            except tk.TclError:
+            except (tk.TclError, TypeError, ValueError):
                 pass
 
-        place(self.outer, sashes.get("outer"), horizontal=False)
-        place(self.top_row, sashes.get("top"), horizontal=True)
+        place("outer", self.outer, horizontal=False)
+        place("top", self.top_row, horizontal=True)
         for area, pane in self._area_panes.items():
-            place(pane, sashes.get(area), horizontal=False)
+            place(area, pane, horizontal=False)
 
     # ------------------------------------------------------------------ 이동
 
@@ -370,4 +406,4 @@ class DockManager(object):
 
     def reset(self):
         self.layout = self.default_layout()
-        self.rebuild()
+        self.rebuild(ratios=self.default_ratios())

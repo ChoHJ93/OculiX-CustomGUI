@@ -10,6 +10,7 @@ Scripts/Runner/RunMacro.sikuli 가 그대로 실행한다.
 import json
 import os
 import queue
+import re
 import shutil
 import sys
 import threading
@@ -29,8 +30,10 @@ def _flatten_tree(steps):
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-PROJECT = r"D:\Programming\Oculix-Automation"
-MACROS_DIR = os.path.join(PROJECT, "Macros")
+import paths
+
+PROJECT = paths.PROJECT
+MACROS_DIR = paths.MACROS_DIR
 
 # 선택 오버레이와 편집기 창을 치운 뒤 화면이 다시 그려질 때까지 기다리는 시간.
 # 이 대기가 없으면 아직 지워지지 않은 창이 캡처에 그대로 찍힌다.
@@ -82,7 +85,9 @@ def _crash_report(stage):
 # import 는 main() 보다 먼저 실행되므로 여기서 따로 감싼다.
 try:
     import docking
+    import envcheck
     import graph_model
+    import history
     import hotkey
     import imagecache
     import imagepicker
@@ -98,12 +103,52 @@ try:
     import screenutil
     import settings
     import theme
+    import widgets
 except Exception:
     _crash_log(_crash_report(u"편집기 import 실패"))
     raise
 
 
 PAUSE_LABEL = u"⏸ 일시정지 (F6)"
+
+# 검사 메시지 속의 노드 id ("n12"). 캔버스 표식과 로그의 바로가기에 쓴다.
+NODE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])n\d+(?![A-Za-z0-9_])")
+
+# 이 머리말로 시작하는 로그 줄은 편집기의 검사 결과다. 그 안의 노드 id 는
+# **지금 열린 매크로** 의 것이라 누르면 그 노드로 갈 수 있다. 실행 로그의
+# "(n12)" 는 호출된 다른 매크로의 노드일 수 있어서 바로가기로 삼지 않는다.
+LINKABLE_PREFIXES = (u"경고: ", u"정의 오류: ", u"이미지 없음: ", u"주의: ")
+
+RECENT_LIMIT = 10
+
+SHORTCUT_HELP = u"""\
+파일
+  Ctrl+N / Ctrl+O / Ctrl+S    새 매크로 / 열기 / 저장
+
+편집
+  Ctrl+Z / Ctrl+Y             실행 취소 / 다시 실행
+  Tab  또는 빈 곳 더블클릭     노드 추가 검색 (이름 몇 글자로 고르기)
+  Ctrl+F                      노드 찾기 (id, 이름, 내용으로)
+  Ctrl+C / Ctrl+V / Ctrl+D    노드 복사 / 붙여넣기 / 복제
+  Delete                      고른 노드 또는 연결 삭제
+
+노드 그래프
+  노드 드래그                  이동 (여러 개를 골랐으면 함께)
+  빈 곳 드래그                 범위 선택 (Ctrl 추가, Alt 제외)
+  출력 핀 드래그               다른 노드에 놓으면 연결, 빈 곳에 놓으면 해제
+  가운데 버튼 드래그 / 휠       화면 이동 / 확대·축소
+  노드 더블클릭                호출 노드면 대상 매크로 열기
+  우클릭                       노드 메뉴 / 노드 추가 메뉴
+
+실행
+  F5                          실행 (저장하고 검사한 뒤)
+  Shift+F5                    고른 노드부터 실행
+  Ctrl+F5                     실패한 노드부터 이어서 실행
+  F6                          일시정지 / 재개 (실행 중에는 다른 창에서도)
+  F7                          매크로 검사 - 문제 있는 노드에 표식이 붙는다
+
+검사 결과의 노드 id (예: n12) 를 로그에서 누르면 그 노드로 이동합니다.
+"""
 RESUME_LABEL = u"▶ 재개 (F6)"
 
 
@@ -312,6 +357,14 @@ class MacroEditorApp(object):
         self.log = None
         self.view_label = None
         self._library_refs = []
+        # 실행 취소 기록. 매크로 객체가 바뀌면(열기/새로 만들기) 비운다.
+        self.history = history.History()
+        self._history_macro = None
+        self._history_job = None
+        self.undo_button = None
+        self.redo_button = None
+        self.status_info = None
+        self.env_results = []
         self._drag_ref = None
         self._drag_active = False
         self._drag_ghost = None
@@ -341,39 +394,79 @@ class MacroEditorApp(object):
 
         self.root.after(80, self._drain_log)
         self._check_environment()
+        self._refresh_history_buttons()
+        self.root.after_idle(lambda: widgets.dark_titlebar(self.root))
 
     # --------------------------------------------------------------- 레이아웃
 
     def _build_menu(self):
-        bar = tk.Menu(self.root)
-        theme.style_menu(bar)
+        # Windows 는 창의 menu 옵션으로 만든 막대를 직접 그려서 어둡게 칠할 수
+        # 없다. 그래서 버튼 줄(widgets.MenuBar)을 창 맨 위에 놓는다.
+        bar = widgets.MenuBar(self.root)
+        bar.pack(fill="x", side="top")
+        self.menubar = bar
 
-        m_file = tk.Menu(bar, tearoff=0)
-        theme.style_menu(m_file)
+        def graph_only(action):
+            """노드 화면에서만 뜻이 있는 동작."""
+            def run():
+                if self.mode == "graph" and self.canvas_view is not None:
+                    action(self.canvas_view)
+                else:
+                    self.status.set(u"노드 모드에서만 됩니다")
+            return run
+
+        m_file = bar.add(u"파일")
         m_file.add_command(label=u"새 매크로", accelerator="Ctrl+N", command=self.new_macro)
         m_file.add_command(label=u"열기...", accelerator="Ctrl+O", command=self.open_macro)
+        self.recent_menu = tk.Menu(m_file, tearoff=0,
+                                   postcommand=self._fill_recent_menu)
+        theme.style_menu(self.recent_menu)
+        m_file.add_cascade(label=u"최근 매크로", menu=self.recent_menu)
         m_file.add_separator()
         m_file.add_command(label=u"저장", accelerator="Ctrl+S", command=self.save_macro)
         m_file.add_command(label=u"다른 이름으로 저장...", command=self.save_macro_as)
         m_file.add_separator()
         m_file.add_command(label=u"끝내기", command=self.on_close)
-        bar.add_cascade(label=u"파일", menu=m_file)
 
-        m_tools = tk.Menu(bar, tearoff=0)
-        theme.style_menu(m_tools)
-        m_tools.add_command(label=u"매크로 검사", command=self.validate_macro)
+        m_edit = bar.add(u"편집")
+        m_edit.add_command(label=u"실행 취소", accelerator="Ctrl+Z", command=self.undo)
+        m_edit.add_command(label=u"다시 실행", accelerator="Ctrl+Y", command=self.redo)
+        m_edit.add_separator()
+        m_edit.add_command(label=u"노드 추가 검색...", accelerator="Tab",
+                           command=self.open_node_palette)
+        m_edit.add_command(label=u"노드 찾기...", accelerator="Ctrl+F",
+                           command=self.open_node_finder)
+        m_edit.add_separator()
+        m_edit.add_command(label=u"복제", accelerator="Ctrl+D",
+                           command=self.duplicate_step)
+        m_edit.add_command(label=u"사용 / 해제", command=self.toggle_step)
+
+        m_run = bar.add(u"실행")
+        m_run.add_command(label=u"실행", accelerator="F5", command=self.run_macro)
+        m_run.add_command(label=u"선택한 노드부터 실행", accelerator="Shift+F5",
+                          command=self.run_from_selected_node)
+        m_run.add_command(label=u"이어서 실행 (실패한 노드부터)",
+                          accelerator="Ctrl+F5", command=self.resume_macro)
+        m_run.add_separator()
+        m_run.add_command(label=u"일시정지 / 재개", accelerator="F6",
+                          command=self.toggle_pause)
+        m_run.add_command(label=u"중지", command=self.stop_macro)
+        m_run.add_separator()
+        m_run.add_command(label=u"매크로 검사", accelerator="F7",
+                          command=self.validate_macro)
+
+        m_tools = bar.add(u"도구")
         m_tools.add_command(label=u"매크로 설정...", command=self.edit_settings)
         m_tools.add_command(label=u"감시 설정...", command=self.edit_watch)
         m_tools.add_separator()
         m_tools.add_command(label=u"그래프로 변환 (트리 형식 → 노드)",
                             command=self.convert_to_graph)
         m_tools.add_command(label=u"노드 자동 정렬",
-                            command=lambda: self.canvas_view.auto_layout()
-                            if self.mode == "graph" else None)
+                            command=graph_only(lambda c: c.auto_layout()))
         m_tools.add_command(label=u"노드 보기 초기화",
-                            command=lambda: self.canvas_view.reset_view()
-                            if self.mode == "graph" else None)
+                            command=graph_only(lambda c: c.reset_view()))
         m_tools.add_separator()
+        m_tools.add_command(label=u"환경 점검...", command=self.show_environment)
         m_tools.add_command(label=u"좌표계 대조 (OculiX와 비교)",
                             command=self.verify_coordinates)
         m_tools.add_command(label=u"화면 정보", command=self.show_screen_info)
@@ -384,10 +477,8 @@ class MacroEditorApp(object):
             label=u"실행이 끝나면 Windows 알림",
             variable=self.notify_var, command=self._on_notify_toggle,
             state="normal" if notify.available() else "disabled")
-        bar.add_cascade(label=u"도구", menu=m_tools)
 
-        m_view = tk.Menu(bar, tearoff=0)
-        theme.style_menu(m_view)
+        m_view = bar.add(u"보기")
         for key, title in ((u"library", u"매크로 라이브러리"),
                            (u"submacros", u"하위 매크로"), (u"project", u"프로젝트"),
                            (u"graph", u"노드 그래프"), (u"properties", u"속성"),
@@ -400,14 +491,30 @@ class MacroEditorApp(object):
                     command=lambda k=key, a=area: self.dock.move_panel(k, a))
             m_view.add_cascade(label=u"%s 위치" % title, menu=sub)
         m_view.add_separator()
+        m_view.add_command(label=u"시작 노드로 이동", command=self.goto_entry_node)
+        m_view.add_separator()
         m_view.add_command(label=u"레이아웃 초기화", command=self.reset_layout)
         m_view.add_command(label=u"레이아웃 지금 저장", command=self.save_settings)
-        bar.add_cascade(label=u"보기", menu=m_view)
 
-        self.root.config(menu=bar)
+        m_help = bar.add(u"도움말")
+        m_help.add_command(label=u"단축키와 조작법", accelerator="F1",
+                           command=self.show_shortcuts)
+        m_help.add_command(label=u"매크로 형식 문서 열기",
+                           command=lambda: self.open_document("Macro-Format.md"))
+        m_help.add_command(label=u"환경 점검...", command=self.show_environment)
+
         self.root.bind("<Control-n>", lambda e: self.new_macro())
         self.root.bind("<Control-o>", lambda e: self.open_macro())
         self.root.bind("<Control-s>", lambda e: self.save_macro())
+        # 대문자 쪽은 CapsLock 이 켜진 채로 눌렀을 때를 위한 것이다.
+        for key in ("<Control-z>", "<Control-Z>"):
+            self.root.bind(key, lambda e: (self.undo(), "break")[1])
+        for key in ("<Control-y>", "<Control-Y>", "<Control-Shift-Z>"):
+            self.root.bind(key, lambda e: (self.redo(), "break")[1])
+        for key in ("<Control-f>", "<Control-F>"):
+            self.root.bind(key, lambda e: (self.open_node_finder(), "break")[1])
+        self.root.bind("<F1>", lambda e: self.show_shortcuts())
+        self.root.bind("<F7>", lambda e: self.validate_macro())
         self.root.bind("<F5>", lambda e: self.run_macro())
         self.root.bind("<Shift-F5>", lambda e: self.run_from_selected_node())
         self.root.bind("<Control-F5>", lambda e: self.resume_macro())
@@ -418,10 +525,44 @@ class MacroEditorApp(object):
     def _build_toolbar(self):
         bar = ttk.Frame(self.root, padding=(8, 6))
         bar.pack(fill="x")
+        tip = widgets.tip
 
-        add_button = ttk.Menubutton(bar, text=u"단계 추가 ▾")
+        def divider():
+            ttk.Separator(bar, orient="vertical").pack(side="left", fill="y",
+                                                       padx=10)
+
+        # 실행 묶음이 맨 앞이다. 가장 자주 누르는 것이 가장 찾기 쉬워야 한다.
+        self.run_button = ttk.Button(bar, text=u"▶ 실행 (F5)",
+                                     style="Accent.TButton",
+                                     command=self.run_macro)
+        self.run_button.pack(side="left")
+        tip(self.run_button, u"저장하고 검사한 뒤 시작 노드부터 실행합니다.\n"
+                             u"Shift+F5: 고른 노드부터")
+        self.stop_button = ttk.Button(bar, text=u"■ 중지", command=self.stop_macro,
+                                      state="disabled")
+        self.stop_button.pack(side="left", padx=(6, 0))
+        tip(self.stop_button, u"실행을 즉시 끝냅니다 (OculiX 프로세스 종료).")
+        self.pause_button = ttk.Button(bar, text=PAUSE_LABEL,
+                                       command=self.toggle_pause,
+                                       state="disabled")
+        self.pause_button.pack(side="left", padx=(6, 0))
+        tip(self.pause_button, u"진행 중인 동작이 끝나면 멈춥니다.\n"
+                               u"실행 중에는 다른 창에서도 F6 이 듣습니다.")
+        # 지난 실행이 실패로 끝났고 지나온 체크포인트가 있을 때만 켜진다.
+        self.resume_button = ttk.Button(bar, text=u"⏭ 이어서 실행 (Ctrl+F5)",
+                                        command=self.resume_macro,
+                                        state="disabled")
+        self.resume_button.pack(side="left", padx=(6, 0))
+        tip(self.resume_button, u"지난 실행이 실패한 노드부터 다시 돕니다.\n"
+                                u"반복 횟수와 호출 위치도 되살립니다.")
+
+        divider()
+        add_button = ttk.Menubutton(bar, text=u"＋ 단계 추가")
         menu = tk.Menu(add_button, tearoff=0)
         theme.style_menu(menu)
+        menu.add_command(label=u"검색해서 추가...    Tab",
+                         command=self.open_node_palette)
+        menu.add_separator()
         for group, entries in schema.grouped_types().items():
             sub = tk.Menu(menu, tearoff=0)
             theme.style_menu(sub)
@@ -431,32 +572,32 @@ class MacroEditorApp(object):
             menu.add_cascade(label=group, menu=sub)
         add_button["menu"] = menu
         add_button.pack(side="left")
+        tip(add_button, u"노드(단계)를 추가합니다.\n"
+                        u"캔버스에서 Tab 을 누르면 이름으로 바로 찾습니다.")
 
         # 삭제 / 위로 / 아래로 는 버튼으로 쓰지 않는다.
         # 노드는 우클릭이나 Delete 키로, 트리는 우클릭 메뉴로 처리한다.
-        for text, command in ((u"복제 (Ctrl+D)", self.duplicate_step),
-                              (u"사용/해제", self.toggle_step)):
-            ttk.Button(bar, text=text, command=command).pack(side="left", padx=(6, 0))
+        self.undo_button = ttk.Button(bar, text=u"↶ 취소", command=self.undo)
+        self.undo_button.pack(side="left", padx=(6, 0))
+        tip(self.undo_button, u"실행 취소 (Ctrl+Z)")
+        self.redo_button = ttk.Button(bar, text=u"↷ 다시", command=self.redo)
+        self.redo_button.pack(side="left", padx=(2, 0))
+        tip(self.redo_button, u"다시 실행 (Ctrl+Y)")
 
-        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=10)
-        self.run_button = ttk.Button(bar, text=u"▶ 실행 (F5)", command=self.run_macro)
-        self.run_button.pack(side="left")
-        self.stop_button = ttk.Button(bar, text=u"■ 중지", command=self.stop_macro,
-                                      state="disabled")
-        self.stop_button.pack(side="left", padx=(6, 0))
-        self.pause_button = ttk.Button(bar, text=PAUSE_LABEL,
-                                       command=self.toggle_pause,
-                                       state="disabled")
-        self.pause_button.pack(side="left", padx=(6, 0))
-        # 지난 실행이 실패로 끝났고 지나온 체크포인트가 있을 때만 켜진다.
-        self.resume_button = ttk.Button(bar, text=u"⏭ 이어서 실행 (Ctrl+F5)",
-                                        command=self.resume_macro,
-                                        state="disabled")
-        self.resume_button.pack(side="left", padx=(6, 0))
-
-        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=10)
-        ttk.Button(bar, text=u"⌖ 시작 노드로 이동",
-                   command=self.goto_entry_node).pack(side="left")
+        divider()
+        check_button = ttk.Button(bar, text=u"✓ 검사 (F7)",
+                                  command=self.validate_macro)
+        check_button.pack(side="left")
+        tip(check_button, u"실행하지 않고 매크로의 문제를 찾습니다.\n"
+                          u"문제가 있는 노드에 표식이 붙고, 로그의 노드 id 를 "
+                          u"누르면 그 노드로 갑니다.")
+        find_button = ttk.Button(bar, text=u"노드 찾기 (Ctrl+F)", command=self.open_node_finder)
+        find_button.pack(side="left", padx=(6, 0))
+        tip(find_button, u"id, 이름, 내용으로 노드를 찾아 이동합니다 (Ctrl+F)")
+        entry_button = ttk.Button(bar, text=u"⌖ 시작 노드로 이동",
+                                  command=self.goto_entry_node)
+        entry_button.pack(side="left", padx=(6, 0))
+        tip(entry_button, u"시작 노드가 화면 가운데 오도록 보는 위치를 옮깁니다.")
 
     def _build_body(self):
         """패널을 도킹 매니저에 등록한다. 실제 배치는 저장된 레이아웃을 따른다."""
@@ -606,10 +747,18 @@ class MacroEditorApp(object):
         self.log.tag_configure("err", foreground=theme.ERR)
         self.log.tag_configure("ok", foreground=theme.OK)
         self.log.tag_configure("info", foreground=theme.ACCENT)
+        # 검사 결과 줄의 노드 id. 누르면 그 노드로 간다.
+        self.log.tag_configure("nodelink", underline=True,
+                               foreground=theme.WARN)
+        self.log.tag_bind("nodelink", "<Button-1>", self._on_log_link)
+        self.log.tag_bind("nodelink", "<Enter>",
+                          lambda e: e.widget.configure(cursor="hand2"))
+        self.log.tag_bind("nodelink", "<Leave>",
+                          lambda e: e.widget.configure(cursor=""))
+        self.log.configure(state="normal")
         for text, tag in self._log_buffer:
-            self.log.configure(state="normal")
-            self.log.insert("end", text + "\n", tag or ())
-            self.log.configure(state="disabled")
+            self._insert_log(self.log, text, tag)
+        self.log.configure(state="disabled")
         self.log.see("end")
 
     # ------------------------- 레이아웃이 바뀔 때 유지할 상태 (부모 변경 불가)
@@ -691,15 +840,149 @@ class MacroEditorApp(object):
 
     def _build_status(self):
         self.status = tk.StringVar(value=u"준비")
-        ttk.Label(self.root, textvariable=self.status, relief="sunken",
-                  anchor="w", padding=(8, 3)).pack(fill="x", side="bottom")
+        self.status_info = tk.StringVar(value=u"")
+        bar = tk.Frame(self.root, bg=theme.BG_DARK)
+        bar.pack(fill="x", side="bottom")
+        tk.Label(bar, textvariable=self.status_info, anchor="e",
+                 bg=theme.BG_DARK, fg=theme.FG_FAINT, font=theme.FONT,
+                 padx=10, pady=3).pack(side="right")
+        tk.Label(bar, textvariable=self.status, anchor="w",
+                 bg=theme.BG_DARK, fg=theme.FG_DIM, font=theme.FONT,
+                 padx=10, pady=3).pack(side="left", fill="x", expand=True)
+
+    def _update_status_info(self):
+        """상태줄 오른쪽: 노드 수 · 선택 · 확대율 · 파일 위치."""
+        if self.status_info is None:
+            return
+        parts = []
+        canvas = getattr(self, "canvas_view", None)
+        if self.mode == "graph" and self.graph is not None:
+            parts.append(u"노드 %d개" % len(self.graph.nodes))
+            if canvas is not None:
+                picked = len(canvas.selected_nodes)
+                if picked > 1:
+                    parts.append(u"선택 %d개" % picked)
+                parts.append(u"%d%%" % int(round(canvas.zoom * 100)))
+        else:
+            parts.append(u"단계 %d개" % self.macro.count())
+        path = self.macro.path
+        if path:
+            try:
+                shown = os.path.relpath(path, PROJECT)
+            except ValueError:            # 다른 드라이브
+                shown = path
+            parts.append(shown if not shown.startswith("..") else path)
+        else:
+            parts.append(u"저장 안 됨")
+        try:
+            self.status_info.set(u"   ·   ".join(parts))
+        except tk.TclError:
+            pass
+
+    def on_view_changed(self):
+        """캔버스가 확대율이나 선택을 바꿨을 때."""
+        self._update_status_info()
 
     def _check_environment(self):
-        ok, missing = runner.available()
-        if not ok:
-            self.log_line(u"경고: 다음 파일이 없어 실행이 불가능합니다: %s"
-                          % ", ".join(missing), "err")
+        """시작할 때 한 번. 결과는 로그 한 줄로만 알린다 (창은 필요할 때만)."""
+        runner.configure(self.config)
+        # java -version 은 느려서 시작할 때는 돌리지 않는다. 환경 점검 창이 돌린다.
+        self.env_results = envcheck.run_checks(self.config, probe_java=False)
+        text, tag = envcheck.summary(self.env_results)
+        self.log_line(text, tag)
         self.log_line(screenutil.describe(), "info")
+
+    def environment_blocked(self):
+        """실행 자체가 불가능한 문제가 있는가 (Java, OculiX, 프로젝트 파일)."""
+        return bool(envcheck.problems(self.env_results))
+
+    def show_environment(self):
+        return envcheck.show(self.root, on_changed=self._on_environment_changed)
+
+    def _on_environment_changed(self):
+        """환경 점검 창에서 경로를 바꿨다. 설정 파일의 값을 가져온다.
+
+        창이 설정 파일에 직접 썼으므로, 여기서 가져오지 않으면 편집기를 닫을 때
+        메모리의 옛 설정이 그 값을 덮어쓴다.
+        """
+        stored = settings.load()
+        for key in (paths.JAVA_KEY, paths.JAR_KEY):
+            if stored.get(key):
+                self.config[key] = stored[key]
+            else:
+                self.config.pop(key, None)
+        runner.configure(self.config)
+        self.env_results = envcheck.run_checks(self.config, probe_java=False)
+        text, tag = envcheck.summary(self.env_results)
+        self.log_line(text, tag)
+
+    # ------------------------------------------------------ 도움말 / 최근 파일
+
+    def show_shortcuts(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title(u"단축키와 조작법")
+        dialog.configure(bg=theme.BG)
+        dialog.transient(self.root)
+        text = tk.Text(dialog, width=74, height=30, wrap="none")
+        theme.style_text(text, mono=False)
+        text.configure(font=("맑은 고딕", 10), padx=16, pady=12,
+                       background=theme.BG)
+        text.insert("1.0", SHORTCUT_HELP)
+        text.tag_configure("head", font=("맑은 고딕", 10, "bold"),
+                           foreground=theme.ACCENT)
+        for number, line in enumerate(SHORTCUT_HELP.split(u"\n"), 1):
+            if line and not line.startswith(u" ") and len(line) < 12:
+                text.tag_add("head", "%d.0" % number, "%d.end" % number)
+        text.configure(state="disabled")
+        text.pack(fill="both", expand=True)
+        ttk.Button(dialog, text=u"닫기", command=dialog.destroy).pack(
+            anchor="e", padx=12, pady=10)
+        dialog.bind("<Escape>", lambda e: dialog.destroy())
+        widgets.dark_titlebar(dialog)
+        return dialog
+
+    def open_document(self, name):
+        path = os.path.join(PROJECT, "Docs", name)
+        try:
+            os.startfile(path)
+        except Exception as exc:
+            self.log_line(u"문서를 열지 못했습니다: %s (%s)" % (path, exc), "err")
+
+    def _note_recent(self, path):
+        """최근 연 매크로 목록 맨 앞에 올린다. 편집기를 닫을 때 저장된다."""
+        if not path:
+            return
+        path = os.path.abspath(path)
+        same = os.path.normcase(path)
+        recent = [p for p in (self.config.get("recent") or [])
+                  if os.path.normcase(p) != same]
+        recent.insert(0, path)
+        self.config["recent"] = recent[:RECENT_LIMIT]
+
+    def recent_macros(self):
+        """아직 파일이 있는 최근 매크로 [(표시 이름, 경로)]."""
+        found = []
+        for path in self.config.get("recent") or []:
+            if not os.path.isfile(path):
+                continue
+            try:
+                shown = os.path.relpath(os.path.dirname(path), MACROS_DIR)
+            except ValueError:
+                shown = path
+            if shown.startswith(".."):
+                shown = path
+            found.append((shown.replace(os.sep, u" › "), path))
+        return found
+
+    def _fill_recent_menu(self):
+        menu = self.recent_menu
+        menu.delete(0, "end")
+        entries = self.recent_macros()
+        for shown, path in entries:
+            menu.add_command(label=shown,
+                             command=lambda p=path: self.open_macro_path(p))
+        if not entries:
+            menu.add_command(label=u"(없음)", state="disabled")
 
     # ------------------------------------------------------- 매크로 라이브러리
 
@@ -1719,6 +2002,8 @@ class MacroEditorApp(object):
         """매크로 형식에 맞춰 가운데 화면을 노드 캔버스 / 트리 중 하나로 바꾼다."""
         # 매크로가 바뀌면 [이어서 실행] 도 그 매크로 기준으로 다시 본다
         self.refresh_resume_button()
+        self._sync_history_owner()
+        self._note_recent(self.macro.path)
         if self.macro.is_graph:
             self.mode = "graph"
             self.graph = graph_model.Graph(self.macro.data)
@@ -1749,6 +2034,7 @@ class MacroEditorApp(object):
             self.refresh_library()
         if getattr(self, "submacro_list", None) is not None:
             self.refresh_submacros()
+        self._update_status_info()
 
     def focus_opened_macro(self):
         """막 연 매크로의 그래프 화면 위치를 잡는다.
@@ -1796,6 +2082,7 @@ class MacroEditorApp(object):
         self.build_properties()
         if self.current_step_obj is not None:
             self.status.set(u"선택: %s" % schema.summarize(self.current_step_obj))
+        self._update_status_info()
 
     def focus_properties(self):
         self.build_properties()
@@ -2119,10 +2406,13 @@ class MacroEditorApp(object):
             if step is None:
                 ttk.Label(self.prop_frame,
                           text=u"노드를 선택하세요.\n\n"
-                               u"빈 곳 우클릭 → 노드 추가\n"
+                               u"Tab 또는 빈 곳 더블클릭 → 이름으로 노드 추가\n"
+                               u"빈 곳 우클릭 → 노드 추가 메뉴\n"
                                u"출력 핀에서 드래그 → 다른 노드에 놓으면 연결\n"
                                u"연결선 클릭 후 Delete → 연결 삭제\n"
-                               u"가운데 버튼 드래그 → 화면 이동, 휠 → 확대/축소",
+                               u"가운데 버튼 드래그 → 화면 이동, 휠 → 확대/축소\n"
+                               u"Ctrl+Z → 실행 취소, Ctrl+F → 노드 찾기\n\n"
+                               u"F1 을 누르면 전체 단축키가 나옵니다.",
                           padding=12, justify="left").pack(anchor="w")
                 return
         else:
@@ -2167,8 +2457,8 @@ class MacroEditorApp(object):
                     lambda v, f=field: self._set_step_value(step, f["name"], v)
                 ).pack(fill="x")
                 if field.get("help"):
-                    ttk.Label(box, text=field["help"], foreground="#666666",
-                              wraplength=300).pack(anchor="w", pady=(4, 0))
+                    self._help_label(box, field["help"]).pack(
+                        anchor="w", pady=(4, 0))
             elif field["type"] == "target":
                 box = ttk.LabelFrame(body, text=field["label"], padding=6)
                 box.pack(fill="x", pady=4)
@@ -2431,8 +2721,25 @@ class MacroEditorApp(object):
             self._add_field_buttons(row, field, target, var, commit)
 
         if field.get("help"):
-            ttk.Label(parent, text=field["help"], foreground="#666666",
-                      wraplength=330, font=("", 8)).pack(anchor="w", padx=(96, 0))
+            self._help_label(parent, field["help"], indent=96).pack(
+                anchor="w", padx=(96, 0))
+
+    @staticmethod
+    def _help_label(parent, text, indent=0):
+        """필드 아래의 설명 글. 패널 폭이 바뀌면 줄바꿈 폭도 따라간다.
+
+        폭을 고정해 두면 속성 패널이 좁을 때 글이 오른쪽에서 잘린다.
+        """
+        label = ttk.Label(parent, text=text, style="Dim.TLabel",
+                          wraplength=300, justify="left", font=("", 8))
+
+        def fit(event, label=label, indent=indent):
+            try:
+                label.configure(wraplength=max(120, event.width - indent - 16))
+            except tk.TclError:
+                pass                     # 패널을 다시 짓는 중에 사라진 라벨
+        parent.bind("<Configure>", fit, add="+")
+        return label
 
     def load_macro_data(self, ref):
         """호출 대상 매크로의 원본 dict. 못 읽으면 None."""
@@ -3250,6 +3557,7 @@ class MacroEditorApp(object):
             messagebox.showerror(u"저장 실패", str(exc))
             return False
         self.status.set(u"저장됨: %s" % target)
+        self._note_recent(target)
         self._update_title()
         self.refresh_library()
         self.refresh_submacros()
@@ -3270,10 +3578,188 @@ class MacroEditorApp(object):
                         % (self.macro.data.get("name", u""), mark))
         self.status_path = where
         self._sync_view_title()
+        self._update_status_info()
 
     def mark_dirty(self):
         self.macro.dirty = True
         self._update_title()
+        self._schedule_history()
+
+    # ------------------------------------------------- 실행 취소 / 다시 실행
+    #
+    # 편집 동작마다 되돌리는 코드를 두지 않는다. 모든 수정이 mark_dirty 를
+    # 거치므로, 거기서 "잠잠해지면 스냅샷" 을 예약한다 (history 모듈 참조).
+    # 드래그나 글자 입력처럼 연달아 오는 수정은 한 단계로 묶인다.
+
+    HISTORY_DELAY_MS = 350
+
+    def _sync_history_owner(self):
+        """다른 매크로로 바뀌었으면 기록을 비우고 지금 상태를 기준으로 삼는다."""
+        if self.macro is self._history_macro:
+            return
+        self._cancel_history_job()
+        self._history_macro = self.macro
+        self.history.reset(self.macro.data)
+        self._refresh_history_buttons()
+
+    def _cancel_history_job(self):
+        if self._history_job is not None:
+            try:
+                self.root.after_cancel(self._history_job)
+            except tk.TclError:
+                pass
+            self._history_job = None
+
+    def _schedule_history(self):
+        self._cancel_history_job()
+        try:
+            self._history_job = self.root.after(self.HISTORY_DELAY_MS,
+                                                self._commit_history)
+        except tk.TclError:
+            self._history_job = None
+
+    def _commit_history(self):
+        self._history_job = None
+        canvas = getattr(self, "canvas_view", None)
+        if canvas is not None and canvas.dragging():
+            # 끄는 도중에 끊으면 한 번의 이동이 여러 단계로 쪼개진다.
+            self._schedule_history()
+            return
+        if self.macro is not self._history_macro:
+            self._sync_history_owner()
+            return
+        self.history.commit(self.macro.data)
+        self._refresh_history_buttons()
+
+    def _refresh_history_buttons(self):
+        for button, enabled in ((self.undo_button, self.history.can_undo()),
+                                (self.redo_button, self.history.can_redo())):
+            if button is None:
+                continue
+            try:
+                button.config(state="normal" if enabled else "disabled")
+            except tk.TclError:
+                pass
+
+    def undo(self):
+        return self._step_history(self.history.undo, u"실행 취소",
+                                  u"되돌릴 것이 없습니다")
+
+    def redo(self):
+        return self._step_history(self.history.redo, u"다시 실행",
+                                  u"다시 실행할 것이 없습니다")
+
+    def _step_history(self, step, verb, empty):
+        # 속성칸에 치던 값이 있으면 먼저 넣는다. 그 값도 한 단계다.
+        self.flush_property_edits()
+        self._cancel_history_job()
+        self._sync_history_owner()
+        data = step(self.macro.data)
+        if data is None:
+            self.status.set(empty)
+            self._refresh_history_buttons()
+            return False
+        self._restore_snapshot(data)
+        self.status.set(verb)
+        return True
+
+    def _restore_snapshot(self, data):
+        """매크로 데이터를 스냅샷으로 갈아 끼우고 화면을 다시 맞춘다."""
+        canvas = getattr(self, "canvas_view", None)
+        picked, active = set(), None
+        if canvas is not None:
+            picked, active = set(canvas.selected_nodes), canvas.selected_node
+        # 같은 dict 를 비우고 채운다. Macro 객체가 그대로여야 기록이 이어진다.
+        keep = self.macro.data.get(graph_model.LAST_SELECTED)
+        self.macro.data.clear()
+        self.macro.data.update(data)
+        if keep:
+            self.macro.data[graph_model.LAST_SELECTED] = keep
+        self.macro.dirty = True
+        self.current_path = None
+        self.current_step_obj = None
+        self.apply_mode()
+        canvas = getattr(self, "canvas_view", None)
+        if self.mode == "graph" and canvas is not None and picked:
+            canvas.set_selection(picked, active=active)
+            canvas.redraw()
+        self._update_title()
+        self._refresh_history_buttons()
+
+    # ------------------------------------------------- 노드 검색 / 찾기
+
+    def _graph_canvas(self):
+        if self.mode != "graph" or getattr(self, "canvas_view", None) is None:
+            self.status.set(u"노드 모드에서만 됩니다")
+            return None
+        return self.canvas_view
+
+    def node_palette_items(self):
+        """추가할 수 있는 것 전부 [(제목, 보조 설명, 값)].
+
+        값은 ("node", 종류) 또는 ("call", 매크로 참조).
+        """
+        items = []
+        for group, entries in schema.grouped_types().items():
+            for stype, label in entries:
+                items.append((label, group, ("node", stype)))
+        for ref, _name, _path in self._submacro_refs:
+            items.append((u"호출: %s" % ref[2:], u"하위 매크로", ("call", ref)))
+        for ref, name in self.available_macros():
+            if self._is_self_reference(ref):
+                continue
+            extra = u"매크로" if name == ref else u"매크로 — %s" % name
+            items.append((u"호출: %s" % ref, extra, ("call", ref)))
+        return items
+
+    def add_from_palette(self, value, at=None):
+        """팔레트에서 고른 것을 캔버스에 놓는다. 만든 노드를 돌려준다."""
+        canvas = self._graph_canvas()
+        if canvas is None:
+            return None
+        kind, key = value
+        x, y = at if at else (None, None)
+        if kind == "call":
+            node = canvas.add_call_node(key, x, y)
+        else:
+            node = canvas.add_node(key, x, y)
+        canvas.canvas.focus_set()
+        return node
+
+    def open_node_palette(self, at=None, x_root=None, y_root=None):
+        """이름으로 노드를 골라 추가한다. `at` 은 놓을 월드 좌표."""
+        if self._graph_canvas() is None:
+            return None
+        return widgets.SearchPalette(
+            self.root, self.node_palette_items(),
+            lambda value: self.add_from_palette(value, at),
+            x_root, y_root, hint=u"추가할 노드 이름  (↑↓ 고르기, Enter 추가, Esc 닫기)")
+
+    def node_finder_items(self):
+        items = []
+        for node in (self.graph.nodes if self.graph is not None else []):
+            title = u"%s  %s" % (node.get("id"),
+                                 node.get("label")
+                                 or schema.step_label(node.get("type")))
+            items.append((title, schema.summarize(node), node.get("id")))
+        return items
+
+    def reveal_node(self, node_id):
+        """노드를 고르고 화면 가운데로 가져온다. 없는 노드면 False."""
+        canvas = self._graph_canvas()
+        if canvas is None or self.graph is None \
+                or self.graph.node(node_id) is None:
+            self.status.set(u"이 매크로에 없는 노드입니다: %s" % node_id)
+            return False
+        canvas.reveal_node(node_id)
+        return True
+
+    def open_node_finder(self):
+        if self._graph_canvas() is None:
+            return None
+        return widgets.SearchPalette(
+            self.root, self.node_finder_items(), self.reveal_node,
+            hint=u"노드 찾기 - id, 이름, 내용  (Enter 이동, Esc 닫기)")
 
     # --------------------------------------------------------------- 도구
 
@@ -3730,6 +4216,7 @@ class MacroEditorApp(object):
                         for where, name, why
                         in self.macro.risky_images(self.system_dpi()))
         warnings.extend(self._scaling_warnings())
+        self._mark_problem_nodes(problems, warnings)
 
         for w in warnings:
             self.log_line(u"경고: %s" % w, "err")
@@ -3744,6 +4231,21 @@ class MacroEditorApp(object):
             self.log_line(u"이미지 없음: %s (%s)" % (name, where), "err")
         self.status.set(u"문제 %d건" % (len(problems) + len(missing)))
         return False
+
+    def _mark_problem_nodes(self, problems, warnings):
+        """검사 메시지가 가리키는 노드에 표식을 붙인다. 오류가 경고보다 우선한다."""
+        canvas = getattr(self, "canvas_view", None)
+        if self.mode != "graph" or canvas is None or self.graph is None:
+            return {}
+        known = set(node.get("id") for node in self.graph.nodes)
+        marks = {}
+        for level, lines in (("warn", warnings), ("err", problems)):
+            for line in lines:
+                for node_id in NODE_ID_RE.findall(line):
+                    if node_id in known:
+                        marks[node_id] = level
+        canvas.set_problems(marks)
+        return marks
 
     def show_screen_info(self):
         lw, lh = screenutil.logical_screen_size()
@@ -3860,6 +4362,12 @@ class MacroEditorApp(object):
 
     def run_macro(self, start_node=None, resume=False):
         if self.job and self.job.is_running():
+            return
+        if self.environment_blocked():
+            # 저장·검사까지 다 하고 나서 "실행 실패" 한 줄로 끝나면 이유를 알 수
+            # 없다. 무엇이 없는지 보여 주는 창을 먼저 띄운다.
+            self.status.set(u"실행할 수 없는 환경입니다 - 환경 점검을 확인하세요")
+            self.show_environment()
             return
         # dirty 판정보다 먼저다. 아직 안 들어간 값이 있으면 dirty 가 아니어서
         # 저장을 건너뛰고 옛 파일이 실행된다.
@@ -4078,11 +4586,33 @@ class MacroEditorApp(object):
             return
         try:
             widget.config(state="normal")
-            widget.insert("end", text + "\n", tag or ())
+            self._insert_log(widget, text, tag)
             widget.see("end")
             widget.config(state="disabled")
         except tk.TclError:
             pass
+
+    @staticmethod
+    def _insert_log(widget, text, tag):
+        """로그 한 줄을 넣는다. 검사 결과 줄이면 노드 id 에 바로가기를 건다."""
+        widget.insert("end", text + "\n", tag or ())
+        if not text.startswith(LINKABLE_PREFIXES):
+            return
+        # 방금 넣은 줄은 끝에서 두 번째 줄이다 (마지막 줄은 늘 비어 있다).
+        start = widget.index("end-2l linestart")
+        for match in NODE_ID_RE.finditer(text):
+            widget.tag_add("nodelink",
+                           "%s+%dc" % (start, match.start()),
+                           "%s+%dc" % (start, match.end()))
+
+    def _on_log_link(self, event):
+        widget = event.widget
+        index = widget.index("@%d,%d" % (event.x, event.y))
+        span = widget.tag_prevrange("nodelink", index + "+1c")
+        if not span:
+            return "break"
+        self.reveal_node(widget.get(span[0], span[1]))
+        return "break"
 
     # --------------------------------------------------------------- 종료
 
@@ -4142,6 +4672,23 @@ def _run():
             app.status.set(u"열림: %s" % sys.argv[1])
         except Exception as exc:
             app.log_line(u"열기 실패: %s" % exc, "err")
+    else:
+        # 지난번에 보던 매크로를 다시 연다. 없어졌으면 조용히 빈 매크로로 둔다.
+        last = app.config.get("last_macro")
+        if last and os.path.isfile(last):
+            try:
+                app.macro = model.Macro.load(last)
+                app.apply_mode()
+                root.update()
+                app.focus_opened_macro()
+                app._update_title()
+                app.status.set(u"열림: %s" % last)
+            except Exception as exc:
+                app.log_line(u"지난 매크로를 열지 못했습니다: %s" % exc, "err")
+
+    if app.environment_blocked():
+        # 처음 받은 사람이 가장 먼저 겪는 상황이다. 로그 한 줄로는 놓친다.
+        root.after(400, app.show_environment)
 
     root.mainloop()
 

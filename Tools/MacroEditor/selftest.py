@@ -643,6 +643,83 @@ _plain_model.data = dict(_plain_macro, settings={"scaling": {"client": [1]}})
 check("트리 형식도 잘못된 설정을 잡는다", len(_plain_model.validate()) >= 1)
 
 
+# --------------------------------------------------- 실행 취소 기록 (history)
+
+print("")
+print("=== 실행 취소 기록 ===")
+import history
+
+_h = history.History(limit=3)
+_hd = {"name": "h", "nodes": [], "links": []}
+_h.reset(_hd)
+check("처음에는 되돌릴 것이 없다", not _h.can_undo() and _h.undo(_hd) is None)
+check("바뀌지 않았으면 기록하지 않는다", _h.commit(_hd) is False)
+_hd["nodes"].append({"id": "n1", "type": "log"})
+check("바뀌면 기록한다", _h.commit(_hd) is True and _h.can_undo())
+_hd["lastSelected"] = "n1"
+check("선택만 바뀐 것은 기록하지 않는다", _h.commit(_hd) is False)
+_hd["nodes"].append({"id": "n2", "type": "log"})
+_back = _h.undo(_hd)
+check("기록하지 않은 변경도 되돌린다 (n2 만 사라진다)",
+      _back is not None and [n["id"] for n in _back["nodes"]] == ["n1"])
+_again = _h.redo(_back)
+check("다시 실행하면 돌아온다",
+      _again is not None and [n["id"] for n in _again["nodes"]] == ["n1", "n2"])
+_first = _h.undo(_h.undo(_again))
+check("끝까지 되돌리면 처음 상태", _first is not None and _first["nodes"] == [])
+_first["nodes"].append({"id": "n9", "type": "log"})
+_h.commit(_first)
+check("되돌린 뒤 고치면 다시 실행 목록이 비워진다", not _h.can_redo())
+for _i in range(10):
+    _first["nodes"].append({"id": "x%d" % _i, "type": "log"})
+    _h.commit(_first)
+check("기록은 상한을 넘지 않는다", len(_h._undo) == 3)
+check("키 순서를 바꾸지 않는다",
+      list(json.loads(history.snapshot({"b": 1, "a": 2})).keys()) == ["b", "a"])
+
+
+# ------------------------------------------------- 경로 찾기와 환경 점검
+
+print("")
+print("=== 경로 찾기와 환경 점검 ===")
+import envcheck
+import paths
+
+check("프로젝트 루트는 이 파일 위치에서 계산한다",
+      os.path.isfile(os.path.join(paths.PROJECT, "Tools", "MacroEditor",
+                                  "paths.py")))
+check("실행기 위치가 프로젝트 안이다",
+      paths.RUN_MACRO.startswith(paths.PROJECT))
+_fake = os.path.abspath(__file__)          # 실제로 있는 아무 파일
+check("설정에 적은 Java 가 가장 먼저다",
+      paths.java({paths.JAVA_KEY: _fake}) == _fake)
+check("설정에 적은 JAR 이 가장 먼저다",
+      paths.ide_jar({paths.JAR_KEY: _fake}) == _fake)
+check("없는 파일을 적어 두면 건너뛴다",
+      paths.java({paths.JAVA_KEY: _fake + ".none"}) != _fake + ".none")
+
+_real_java, _real_jar = paths.java_candidates, paths.jar_candidates
+try:
+    paths.java_candidates = lambda config=None: []
+    paths.jar_candidates = lambda config=None: []
+    _res = envcheck.run_checks({}, probe_java=False)
+    _bad = [r["key"] for r in envcheck.problems(_res)]
+    check("Java 와 OculiX 가 없으면 실행 불가로 본다",
+          "java" in _bad and "jar" in _bad, "%r" % (_bad,))
+    check("없을 때 무엇을 할지 알려 준다",
+          all(r["hint"] for r in envcheck.problems(_res)))
+    check("요약이 오류로 표시된다", envcheck.summary(_res)[1] == "err")
+finally:
+    paths.java_candidates, paths.jar_candidates = _real_java, _real_jar
+_res = envcheck.run_checks({paths.JAVA_KEY: _fake, paths.JAR_KEY: _fake},
+                           probe_java=False)
+check("둘 다 있으면 실행을 막지 않는다",
+      not [r for r in envcheck.problems(_res) if r["key"] in ("java", "jar")])
+check("점검 항목마다 상태가 있다",
+      all(r["status"] in (envcheck.OK, envcheck.WARN, envcheck.ERR,
+                          envcheck.INFO) for r in _res))
+
+
 # --------------------------------------------------------------- 결과
 
 print("")

@@ -12,6 +12,7 @@
     연결선 클릭 후 Delete 연결 삭제
     Delete               선택한 노드 전부 삭제
     빈 곳 우클릭          노드 추가 메뉴
+    Tab / 빈 곳 더블클릭  노드 이름으로 검색해서 추가 (편집기의 open_node_palette)
     노드 우클릭           이 노드부터 실행 / 시작 노드 지정 / 사용 해제 / 복제 / 삭제
     Shift + F5           고른 노드 하나부터 실행 (저장된 시작 노드는 그대로 둔다)
     가운데 버튼 드래그    화면 이동
@@ -133,6 +134,8 @@ class NodeCanvas(ttk.Frame):
         self._pan_from = None
         self._thumb_refs = []
         self._font_cache = {}
+        # 검사에서 문제가 나온 노드 {id: "err" | "warn"}. 편집기가 채운다.
+        self.problems = {}
 
         self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0)
         theme.style_canvas(self.canvas, BG)
@@ -162,6 +165,8 @@ class NodeCanvas(ttk.Frame):
         c.bind("<Control-V>", self._on_paste)
         c.bind("<Control-d>", self._on_duplicate)
         c.bind("<Control-D>", self._on_duplicate)
+        # Tab 은 원래 다음 위젯으로 포커스를 옮긴다. 캔버스에서는 노드 검색을 연다.
+        c.bind("<Tab>", self._on_palette_key)
         c.configure(takefocus=True)
 
     # ------------------------------------------------------------------ 선택
@@ -338,7 +343,27 @@ class NodeCanvas(ttk.Frame):
         self.base_dir = base_dir
         self.selected_node = None
         self.selected_link = None
+        self.problems = {}               # 다른 그래프의 표식을 끌고 오지 않는다
         self.redraw()
+
+    def set_problems(self, marks):
+        """검사 결과 표식을 갈아 끼운다. {노드 id: "err" | "warn"}"""
+        self.problems = dict(marks or {})
+        self.redraw()
+
+    def dragging(self):
+        """마우스로 노드를 끌거나 연결선을 긋는 중인가.
+
+        편집기가 실행 취소 기록을 끊을 때 본다 - 끄는 도중에 끊으면 한 번의
+        이동이 여러 단계로 쪼개진다.
+        """
+        return self._drag_node is not None or self._connect_from is not None
+
+    def _view_changed(self):
+        """확대율이나 선택이 바뀌었다고 편집기에 알린다 (상태줄 갱신용)."""
+        notify = getattr(self.app, "on_view_changed", None)
+        if notify:
+            notify()
 
     def redraw(self):
         c = self.canvas
@@ -497,6 +522,18 @@ class NodeCanvas(ttk.Frame):
             c.create_text(x + 10 * self.zoom, cursor_y + 8 * self.zoom, anchor="w",
                           text=self._clip(detail, 26), fill=SUBTEXT,
                           font=("맑은 고딕", small), tags=(tag, "node"))
+
+        # 검사에서 걸린 노드. 왼쪽 위 모서리에 걸쳐 그려서 축소해도 눈에 띈다.
+        level = self.problems.get(node_id)
+        if level:
+            colour = theme.ERR if level == "err" else theme.WARN
+            radius = max(6, 8 * self.zoom)
+            c.create_oval(x - radius, y - radius, x + radius, y + radius,
+                          fill=colour, outline=NODE_BORDER, width=1,
+                          tags=(tag, "node"))
+            c.create_text(x, y, text=u"!", fill="#1a1a1f",
+                          font=("맑은 고딕", max(6, int(9 * self.zoom)), "bold"),
+                          tags=(tag, "node"))
 
     def _draw_thumbs(self, node, x, w, cursor_y, tag, small):
         """접기 아이콘과 이미지 미리보기를 그린다. 다음 y 를 돌려준다.
@@ -872,6 +909,8 @@ class NodeCanvas(ttk.Frame):
         self._moved = False
 
     def _on_double_click(self, event):
+        if self.graph is None:
+            return
         node_id = self._node_at(event)
         if node_id:
             node = self.graph.node(node_id)
@@ -879,6 +918,26 @@ class NodeCanvas(ttk.Frame):
                 self.app.open_macro_ref(node.get("macro"))
                 return
             self.app.focus_properties()
+            return
+        if self._tags_at(event):
+            return                       # 연결선이나 핀 위 - 빈 곳이 아니다
+        self._open_palette(self.to_world(event.x, event.y),
+                           event.x_root, event.y_root)
+
+    def _on_palette_key(self, _event=None):
+        """Tab - 마우스가 있는 자리에 놓을 노드를 이름으로 고른다."""
+        at = self._pointer_world()
+        if at is None:
+            self._open_palette(None, None, None)
+        else:
+            self._open_palette(at, self.canvas.winfo_pointerx(),
+                               self.canvas.winfo_pointery())
+        return "break"
+
+    def _open_palette(self, at, x_root, y_root):
+        opener = getattr(self.app, "open_node_palette", None)
+        if opener and self.graph is not None:
+            opener(at, x_root, y_root)
 
     def _on_right_click(self, event):
         if self.graph is None:
@@ -927,6 +986,10 @@ class NodeCanvas(ttk.Frame):
                 menu.add_command(label=u"삭제",
                                  command=lambda: self._delete_node(node_id))
         else:
+            menu.add_command(
+                label=u"노드 검색해서 추가...  (Tab)",
+                command=lambda x=wx, y=wy, rx=event.x_root, ry=event.y_root:
+                self._open_palette((x, y), rx, ry))
             add = tk.Menu(menu, tearoff=0)
             theme.style_menu(add)
             for group, entries in schema.grouped_types().items():
@@ -970,6 +1033,7 @@ class NodeCanvas(ttk.Frame):
         self.origin[0] = event.x - wx * self.zoom
         self.origin[1] = event.y - wy * self.zoom
         self.redraw()
+        self._view_changed()
 
     # ---------------------------------------------------------------- 동작
 
@@ -995,7 +1059,11 @@ class NodeCanvas(ttk.Frame):
         sx = x_root - self.canvas.winfo_rootx()
         sy = y_root - self.canvas.winfo_rooty()
         wx, wy = self.to_world(sx, sy)
-        node = self.add_node("call", wx - NODE_W / 2, wy - HEADER_H / 2)
+        return self.add_call_node(ref, wx - NODE_W / 2, wy - HEADER_H / 2)
+
+    def add_call_node(self, ref, x=None, y=None):
+        """매크로 `ref` 를 부르는 호출 노드를 만든다. 좌표는 월드 좌표."""
+        node = self.add_node("call", x, y)
         if node is None:
             return None
         node["macro"] = ref
@@ -1003,6 +1071,17 @@ class NodeCanvas(ttk.Frame):
         self.redraw()
         self.app.on_node_selected(node["id"])
         return node
+
+    def reveal_node(self, node_id):
+        """노드를 고르고 화면 가운데로 가져온다. 없는 노드면 False."""
+        if self.graph is None or self.graph.node(node_id) is None:
+            return False
+        self.selected_link = None
+        self.set_selection([node_id], active=node_id, notify=False)
+        self.center_on_node(node_id)
+        self._notify_active(force=True)
+        self.canvas.focus_set()
+        return True
 
     def delete_selection(self):
         if self.selected_link:
@@ -1210,6 +1289,7 @@ class NodeCanvas(ttk.Frame):
         self.zoom = 1.0
         self.origin = [40.0, 40.0]
         self.redraw()
+        self._view_changed()
 
     def center_on_node(self, node_id):
         """노드 하나를 화면 한가운데로 끌어온다. 배율과 선택은 건드리지 않는다.
