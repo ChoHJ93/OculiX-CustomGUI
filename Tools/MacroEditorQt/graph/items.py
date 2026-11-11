@@ -82,6 +82,11 @@ def pixmap_for(path):
     return cached
 
 
+def forget_pixmaps():
+    """이미지 파일이 바뀌었다 (캡처로 덮어씀, 이름 변경, 삭제). 다음에 다시 읽는다."""
+    _PIXMAPS.clear()
+
+
 def forget_pixmap(path=None):
     """파일이 바뀌었을 때. 경로를 주지 않으면 전부 버린다."""
     if path is None:

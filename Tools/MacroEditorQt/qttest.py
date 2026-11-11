@@ -135,6 +135,22 @@ class Answers(object):
         self.choice = None              # ask_choice 의 답 (위치)
         self.any_file = None            # ask_file 의 답
         self.dialog = None              # run_dialog 대신 부를 함수(dialog) -> bool
+        # 화면에서 집기. 실제 화면을 건드리는 부분을 정해 둔 값으로 바꾼다.
+        self.point = None               # ask_point 의 답 (x, y)
+        self.region = None              # ask_region 의 답 (x, y, w, h)
+        self.color = None               # ask_color 의 답 {"point", "rgb"}
+        self.found_window = None        # window_at 의 답
+        self.capture_ok = True          # capture_file 이 성공하는가
+        self.oculix_rgb = None          # read_pixel_oculix 의 답
+        self.picks = []                 # 무엇을 집으려 했나
+        picking = window.picking
+        picking.settle = lambda _msec: None
+        picking.ask_point = lambda: self._pick("point", self.point)
+        picking.ask_region = lambda: self._pick("region", self.region)
+        picking.ask_color = lambda: self._pick("color", self.color)
+        picking.window_at = lambda x, y: self.found_window
+        picking.capture_file = self._capture
+        picking.read_pixel_oculix = lambda x, y: self.oculix_rgb
         window.ask_text = self._text
         window.ask_yes_no = self._yes_no
         window.ask_save_changes = self._save
@@ -157,6 +173,21 @@ class Answers(object):
         if isinstance(self.yes, list):
             return self.yes.pop(0) if self.yes else False
         return self.yes
+
+    def _pick(self, kind, value):
+        self.picks.append(kind)
+        if isinstance(value, list) and kind != "color":
+            return value.pop(0) if value else None
+        return value
+
+    def _capture(self, region, dest):
+        self.picks.append(("capture", tuple(region), dest))
+        if not self.capture_ok:
+            return False, u"OculiX 가 응답하지 않았습니다"
+        if not os.path.isdir(os.path.dirname(dest)):
+            os.makedirs(os.path.dirname(dest))
+        shutil.copy(os.path.join(TESTDATA, "Example", "never_matches.png"), dest)
+        return True, dest
 
     def _choice(self, title, label, labels):
         self.asked.append(("choice", title, list(labels)))
@@ -273,7 +304,7 @@ check(u"아직 옮기지 않은 동작은 그렇다고 알린다",
 _known = set(main_window.PENDING)
 check(u"PENDING 표에 없는 이름으로 미루지 않음",
       all(name in _known for name in (
-          u"화면에서 집기", u"키 선택", u"이미지 지정", u"이미지 삭제")))
+          u"실행", u"중지", u"이어서 실행", u"일시정지 / 재개")))
 check(u"2단계까지의 동작은 모두 옮겨졌다",
       not [n for n, p in main_window.PENDING.items() if p <= 2],
       u"%r" % ([n for n, p in main_window.PENDING.items() if p <= 2],))
@@ -1312,12 +1343,10 @@ panel.widget_for("text").setPlainText(u"여러 줄\n글자")
 check(u"여러 줄 글자 칸은 치는 대로 들어감", _typed["text"] == u"여러 줄\n글자")
 _click = next(n for n in graph().nodes if n["type"] == "click")
 pick(_click["id"])
-_before_log = len(window.log.texts())
-_buttons = [b for b in panel.findChildren(main_window.QWidget)
-            if getattr(b, "text", None) and callable(b.text) and b.text() == u"찍기"]
-_buttons[0].click()
-check(u"화면에서 집는 버튼은 아직 없다고 알린다",
-      len(_buttons) >= 1 and u"6단계" in window.log.texts()[-1])
+answers.point = (321, 123)
+panel.widget_for("point").buttons[u"찍기"].click()
+check(u"[찍기] 는 화면에서 집은 좌표를 칸에 넣는다", _click.get("point") == [321, 123],
+      u"%r" % (_click.get("point"),))
 
 
 # ---------------------------------------------------------------------------
@@ -1909,11 +1938,13 @@ check(u"칸을 비우면 그 설정을 지움",
       with_dialog(window.edit_settings,
                   lambda d: d.entries["screen"].setText("") or d.try_accept())
       and "screen" not in _data["settings"] and "stepDelay" in _data["settings"])
-_pending = len(window.log.texts())
+answers.region = (10, 20, 300, 200)
+seen = []
 with_dialog(window.edit_settings,
-            lambda d: d.scaling.register() and False)
-check(u"화면에서 집는 버튼은 아직 없다고 알림 (6단계)",
-      len(window.log.texts()) == _pending + 1 and u"6단계" in window.log.texts()[-1])
+            lambda d: seen.append((d.pick_region(), d.region.text())) and False)
+check(u"검색 영역 [드래그] 는 화면에서 끈 영역을 칸에 넣는다",
+      seen == [(True, u"10, 20, 300, 200")] and _data == _before or
+      seen == [(True, u"10, 20, 300, 200")], u"%r" % (seen,))
 
 
 # ---------------------------------------------------------------------------
@@ -2447,6 +2478,565 @@ check(u"5단계까지의 동작은 모두 옮겨졌다",
 reopen("GraphDemo")
 for _name in ("Solo", "SoloUser", "Clan2", "Callee4", "CallerA", "WatchA", "WatchB",
               "WatchHost", "ScaleDemo", "SetDemo"):
+    shutil.rmtree(os.path.join(MACROS_TEST, _name), ignore_errors=True)
+window.library.refresh()
+window.project.refresh()
+
+
+# ---------------------------------------------------------------------------
+section(u"화면 집기 오버레이")
+
+from PySide6.QtCore import QTimer as _QTimer  # noqa: E402
+from PySide6.QtWidgets import QDialog as _QDialog  # noqa: E402
+
+import keynames  # noqa: E402
+import dialogs as dialogs_pkg  # noqa: E402
+from picking import images as pick_images  # noqa: E402
+from picking import keys as pick_keys  # noqa: E402
+from picking import overlay as pick_overlay  # noqa: E402
+
+_session = pick_overlay.PickSession("point")
+_overlays = _session.open()
+app.processEvents()
+_origin = _overlays[0].geometry().topLeft()
+check(u"모니터마다 덮는 창을 띄움",
+      len(_overlays) == len(app.screens()) and _overlays[0].isVisible()
+      and _overlays[0].geometry() == app.screens()[0].geometry())
+QTest.mouseClick(_overlays[0], Qt.LeftButton, Qt.NoModifier, QPoint(30, 40))
+check(u"클릭한 자리의 화면 좌표를 돌려줌",
+      _session.result == (_origin.x() + 30, _origin.y() + 40), u"%r" % (_session.result,))
+_session.close()
+
+_session = pick_overlay.PickSession("region")
+_overlays = _session.open()
+QTest.mousePress(_overlays[0], Qt.LeftButton, Qt.NoModifier, QPoint(10, 10))
+QTest.mouseMove(_overlays[0], QPoint(12, 11))
+QTest.mouseRelease(_overlays[0], Qt.LeftButton, Qt.NoModifier, QPoint(12, 11))
+check(u"너무 작은 드래그는 다시 하라고 알림",
+      _session.result is None and _session.readout == pick_overlay.TOO_SMALL
+      and _overlays[0].isVisible())
+QTest.mousePress(_overlays[0], Qt.LeftButton, Qt.NoModifier, QPoint(110, 60))
+QTest.mouseMove(_overlays[0], QPoint(60, 40))
+check(u"끄는 동안 크기를 보임", _session.readout.startswith(u"50 x 20"),
+      _session.readout)
+QTest.mouseRelease(_overlays[0], Qt.LeftButton, Qt.NoModifier, QPoint(10, 10))
+check(u"거꾸로 끌어도 왼쪽 위와 크기로 돌려줌",
+      _session.result == (_origin.x() + 10, _origin.y() + 10, 100, 50),
+      u"%r" % (_session.result,))
+_session.close()
+
+_session = pick_overlay.PickSession("point")
+_QTimer.singleShot(0, lambda: QTest.keyClick(_session.overlays[0], Qt.Key_Escape))
+check(u"ESC 로 취소하면 None 이고 창이 걷힘",
+      _session.run() is None and _session.overlays == [])
+
+_d = _QDialog(window)
+_QTimer.singleShot(0, lambda: (_d.hide(), _d.show(),
+                               _QTimer.singleShot(0, _d.accept)))
+check(u"대화상자는 잠깐 숨겨도 끝나지 않는다 (안에서 화면을 집을 수 있게)",
+      dialogs_pkg.exec_dialog(_d) is True)
+window.showMaximized()
+app.processEvents()
+seen = []
+_ret = window.picking.hidden(lambda: seen.append(window.isVisible()) or "ok")
+app.processEvents()
+check(u"집는 동안 편집기 창을 숨기고, 끝나면 최대화 상태 그대로 되살림",
+      seen == [False] and _ret == "ok" and window.isVisible()
+      and window.isMaximized())
+try:
+    window.picking.hidden(lambda: 1 / 0)
+except ZeroDivisionError:
+    pass
+check(u"도중에 오류가 나도 창은 돌아옴", window.isVisible())
+window.showNormal()
+app.processEvents()
+
+
+# ---------------------------------------------------------------------------
+section(u"좌표·영역·색·창 집기")
+
+
+def add_typed(stype):
+    node = window.add_step(stype)
+    app.processEvents()
+    window.scene.active_id = node["id"]
+    window.scene.select_ids([node["id"]])
+    app.processEvents()
+    return document.graph.node(node["id"])
+
+
+def field(name, target=None):
+    return window.properties.widget_for(name, target)
+
+
+_write(macro_file("PickDemo"), _graph(u"집기 예시", 1))
+_data = reopen("PickDemo")
+picking = window.picking
+_click = add_typed("click")
+answers.point = (100, 200)
+field("point").buttons[u"찍기"].click()
+check(u"좌표 찍기", _click["point"] == [100, 200] and field("point").text() == u"100, 200"
+      and document.dirty)
+document.flush_history()
+answers.point = None
+field("point").buttons[u"찍기"].click()
+check(u"취소하면 그대로", _click["point"] == [100, 200])
+answers.point = (-50, 10)
+_mark = len(window.log.texts())
+field("point").buttons[u"찍기"].click()
+check(u"주 모니터 밖을 찍으면 경고",
+      _click["point"] == [-50, 10]
+      and any(u"주 모니터" in t for t in window.log.texts()[_mark:]))
+document.flush_history()
+window.undo()
+_click = document.graph.node(_click["id"])
+check(u"찍은 값도 되돌릴 수 있음", _click["point"] == [100, 200])
+answers.region = (1, 2, 30, 40)
+field("region").buttons[u"드래그"].click()
+check(u"영역 드래그", _click["region"] == [1, 2, 30, 40])
+
+_drag = add_typed("drag")
+answers.point = [(1, 2), (3, 4)]
+field("waypoints").buttons[u"추가"].click()
+field("waypoints").buttons[u"추가"].click()
+check(u"경유지는 찍을 때마다 뒤에 붙음", _drag["waypoints"] == [[1, 2], [3, 4]],
+      u"%r" % (_drag.get("waypoints"),))
+answers.point = (7, 8)
+field("point", _drag["from"]).buttons[u"찍기"].click()
+check(u"드래그 시작점 찍기", _drag["from"]["point"] == [7, 8])
+
+_colour = add_typed("waitColor")
+answers.color = {"point": [70, 80], "rgb": [10, 20, 30]}
+field("rgb").buttons[u"찍기"].click()
+app.processEvents()
+check(u"색을 찍으면 그 자리의 좌표도 함께 채움",
+      _colour["rgb"] == [10, 20, 30] and _colour["point"] == [70, 80]
+      and field("point").text() == u"70, 80"
+      and field("rgb").swatch.colour == "#0a141e", u"%r" % (_colour,))
+
+_move = add_typed("moveWindow")
+answers.found_window = {"class": "TestClass", "title": u"시험 창",
+                        "process": "test.exe", "client": [5, 6, 700, 500]}
+answers.point = (50, 60)
+field("title").buttons[u"찍기"].click()
+check(u"창을 찍으면 제목·클래스·프로세스를 채움",
+      _move.get("title") == u"시험 창" and _move.get("windowClass") == "TestClass"
+      and _move.get("process") == "test.exe" and field("title").text() == u"시험 창",
+      u"%r" % (_move,))
+answers.found_window = None
+field("title").buttons[u"찍기"].click()
+check(u"그 자리에 창이 없으면 알리고 그대로",
+      _move.get("title") == u"시험 창" and u"창을 찾지 못했습니다" in window.status_text)
+
+# 해상도 대응: 게임 창이 기준의 절반 크기로, (100, 50) 에 놓여 있다고 친다
+_size = list(scaling_qt.primary_size())
+_data["settings"]["scaling"] = {"window": {"class": "C", "title": "T"},
+                                "client": [0, 0, 1000, 500], "screen": _size}
+_real_client = scaling_qt.client_now
+scaling_qt.client_now = lambda _spec: [100, 50, 500, 250]
+window.scene.select_ids([_click["id"]])
+app.processEvents()
+answers.point = (350, 175)
+_mark = len(window.log.texts())
+field("point").buttons[u"찍기"].click()
+check(u"찍은 좌표를 기준 좌표로 되돌려 저장",
+      _click["point"] == [500, 250]
+      and any(u"기준 좌표" in t for t in window.log.texts()[_mark:]),
+      u"%r" % (_click["point"],))
+answers.region = (100, 50, 250, 125)
+field("region").buttons[u"드래그"].click()
+check(u"영역도 기준 좌표로", _click["region"] == [0, 0, 500, 250],
+      u"%r" % (_click["region"],))
+window.scene.select_ids([_move["id"]])
+app.processEvents()
+answers.point = (350, 175)
+field("point").buttons[u"찍기"].click()
+check(u"창 이동 좌표는 변환하지 않는다 (화면 좌표)", _move["point"] == [350, 175])
+scaling_qt.client_now = lambda _spec: None
+_data["settings"]["scaling"]["screen"] = [9999, 9999]
+window.scene.select_ids([_click["id"]])
+app.processEvents()
+answers.point = (1, 1)
+field("point").buttons[u"찍기"].click()
+check(u"게임 창을 못 찾으면 넣지 않고 이유를 알림",
+      _click["point"] == [500, 250] and u"게임 창을 찾지 못해" in window.status_text)
+_data["settings"]["scaling"]["screen"] = _size
+field("point").buttons[u"찍기"].click()
+check(u"기준 화면이면 게임 없이도 그대로 저장", _click["point"] == [1, 1])
+_data["settings"].pop("scaling")
+
+
+# ---------------------------------------------------------------------------
+section(u"화면 캡처")
+
+answers.text = [u"안 저장한 것"]
+answers.save = "discard"
+document.macro.dirty = False
+window.new_macro()
+_new_click = add_typed("click")
+answers.text = [None]
+answers.asked = []
+answers.picks = []
+check(u"저장하지 않은 매크로는 먼저 저장하라고 알림",
+      not field("image").buttons[u"캡처"].click()
+      and answers.kinds()[0] == "info" and answers.picks == [])
+_data = reopen("PickDemo")
+_click = add_typed("click")
+_folder = os.path.dirname(macro_file("PickDemo"))
+answers.text = u"button"
+answers.region = (5, 6, 50, 20)
+answers.picks = []
+field("image").buttons[u"캡처"].click()
+check(u"캡처: 영역을 고르고 매크로 폴더에 저장",
+      os.path.isfile(os.path.join(_folder, "button.png"))
+      and answers.picks == ["region", ("capture", (5, 6, 50, 20),
+                                       os.path.join(_folder, "button.png"))],
+      u"%r" % (answers.picks,))
+check(u"캡처한 이름이 노드에 들어가고 썸네일이 보임",
+      _click.get("image") == "button.png"
+      and window.scene.items_by_id[_click["id"]].thumbs
+      and any(p.endswith("button.png") for p in window.project.paths()))
+answers.yes = False
+answers.asked = []
+answers.picks = []
+field("image").buttons[u"캡처"].click()
+check(u"같은 이름이 있으면 덮어쓸지 묻는다",
+      "yes_no" in answers.kinds() and answers.picks == [])
+answers.yes = True
+answers.text = u"bad:name"
+answers.asked = []
+field("image").buttons[u"캡처"].click()
+check(u"쓸 수 없는 이름은 거절", "error" in answers.kinds())
+answers.text = u"other"
+answers.region = None
+field("image").buttons[u"캡처"].click()
+check(u"영역 선택을 취소하면 아무것도 저장하지 않음",
+      window.status_text == u"캡처 취소" and _click["image"] == "button.png"
+      and not os.path.exists(os.path.join(_folder, "other.png")))
+answers.region = (5, 6, 50, 20)
+answers.capture_ok = False
+_mark = len(window.log.texts())
+field("image").buttons[u"캡처"].click()
+check(u"캡처가 실패하면 이유와 다음 행동을 알림",
+      _click["image"] == "button.png"
+      and any(u"캡처 실패" in t and u"환경 점검" in t for t in window.log.texts()[_mark:]))
+answers.capture_ok = True
+_data["settings"]["scaling"] = {"window": {"class": "C", "title": "T"},
+                                "client": [0, 0, 1000, 500], "screen": [9999, 9999]}
+answers.text = u"button"
+field("image").buttons[u"캡처"].click()
+_alt = os.path.join(_folder, graph_model.capture_folder_name(_size))
+check(u"기준과 다른 화면에서는 @가로x세로 폴더에 따로 저장 (기준 이미지를 지킴)",
+      os.path.isfile(os.path.join(_alt, "button.png"))
+      and os.path.isfile(os.path.join(_alt, graph_model.CAPTURE_INFO))
+      and _click["image"] == "button.png", u"%s" % _alt)
+_data["settings"].pop("scaling")
+scaling_qt.client_now = _real_client
+
+
+# ---------------------------------------------------------------------------
+section(u"이미지 선택")
+
+_found = pick_images.scan_images(_folder, MACROS_TEST)
+check(u"이 매크로의 이미지가 먼저, 다른 매크로의 것이 뒤에",
+      _found[0][:2] == ("here", "button.png")
+      and ("other", "GraphDemo/sample.png") in [e[:2] for e in _found]
+      and not any(graph_model.CAPTURE_PREFIX in e[1] for e in _found),
+      u"%r" % ([e[:2] for e in _found],))
+shutil.copy(os.path.join(_alt, "button.png"), os.path.join(_alt, "only_here.png"))
+check(u"@폴더에만 있는 이미지도 이 매크로의 것",
+      ("here", "only_here.png") in [e[:2] for e in
+                                    pick_images.scan_images(_folder, MACROS_TEST)])
+check(u"이미지 판정", pick_images.is_image("a.PNG") and not pick_images.is_image("a.txt"))
+
+
+def _pick_other(dialog):
+    seen.append((dialog.selected()[1], dialog.entries()[0]))
+    return dialog.select("GraphDemo/sample.png") and dialog.try_accept()
+
+
+seen = []
+check(u"다른 매크로의 이미지를 고르면 복사해 온다",
+      with_dialog(lambda: picking.browse_image(field("image")), _pick_other)
+      and _click["image"] == "sample.png"
+      and os.path.isfile(os.path.join(_folder, "sample.png"))
+      and seen == [("button.png", ("here", "button.png"))], u"%r" % (seen,))
+check(u"고르다 취소하면 그대로",
+      not with_dialog(lambda: picking.browse_image(field("image")),
+                      lambda d: d.select("button.png") and False)
+      and _click["image"] == "sample.png")
+check(u"이 매크로의 이미지는 이름만 넣는다",
+      with_dialog(lambda: picking.browse_image(field("image")),
+                  lambda d: d.select("button.png") and d.try_accept())
+      and _click["image"] == "button.png")
+answers.choice = None
+check(u"같은 이름이 있으면 묻고, 취소하면 복사하지 않음",
+      pick_images.copy_into_folder(window, _folder,
+                                   macro_file("GraphDemo").replace(
+                                       "macro.json", "sample.png")) is None)
+answers.choice = 0
+answers.text = u"sample_copy"
+check(u"다른 이름으로 복사 (확장자를 붙여 줌)",
+      pick_images.copy_into_folder(window, _folder,
+                                   macro_file("GraphDemo").replace(
+                                       "macro.json", "sample.png")) == "sample_copy.png"
+      and os.path.isfile(os.path.join(_folder, "sample_copy.png")))
+check(u"이미 이 폴더의 파일이면 묻지 않음",
+      pick_images.copy_into_folder(window, _folder,
+                                   os.path.join(_folder, "button.png")) == "button.png")
+_outside = os.path.join(_tmp, "outside.png")
+shutil.copy(os.path.join(_folder, "button.png"), _outside)
+answers.any_file = _outside
+
+
+def _import(dialog):
+    return dialog.import_file() == "outside.png" \
+        and dialog.selected()[1] == "outside.png" and dialog.try_accept()
+
+
+check(u"파일에서 가져오기",
+      with_dialog(lambda: picking.browse_image(field("image")), _import)
+      and _click["image"] == "outside.png"
+      and os.path.isfile(os.path.join(_folder, "outside.png")))
+answers.text = u"from_dialog"
+answers.picks = []
+check(u"선택 창의 [화면 캡처] 는 캡처로 이어짐",
+      with_dialog(lambda: picking.browse_image(field("image")),
+                  lambda d: d.capture() and False)
+      and _click["image"] == "from_dialog.png" and "region" in answers.picks)
+
+
+# ---------------------------------------------------------------------------
+section(u"특수키 선택")
+
+check(u"키 목록이 60개이고 겹치지 않음",
+      len(keynames.ALL_KEYS) == 60 and len(set(keynames.ALL_KEYS)) == 60)
+check(u"키 이름: Enter, Page Up, F7",
+      pick_keys.qt_key_name(Qt.Key_Return) == "ENTER"
+      and pick_keys.qt_key_name(Qt.Key_PageUp) == "PAGE_UP"
+      and pick_keys.qt_key_name(Qt.Key_F7) == "F7")
+check(u"키 이름: 숫자패드는 따로",
+      pick_keys.qt_key_name(Qt.Key_3, "3", keypad=True) == "NUM3"
+      and pick_keys.qt_key_name(Qt.Key_3, "3") == "3"
+      and pick_keys.qt_key_name(Qt.Key_Plus, "+", keypad=True) == "ADD")
+check(u"키 이름: 글자는 소문자로, Ctrl 과 함께여도",
+      pick_keys.qt_key_name(Qt.Key_S, "S") == "s"
+      and pick_keys.qt_key_name(Qt.Key_S, "\x13") == "s")
+check(u"캡처가 주는 이름은 모두 목록에 있는 것",
+      set(pick_keys.QT_KEYS.values()) | set(pick_keys.KEYPAD_KEYS.values())
+      <= set(keynames.ALL_KEYS))
+_key = add_typed("key")
+_shown = field("key")
+
+
+def _capture_combo(dialog):
+    waiting = not dialog.capture(Qt.Key_Control, "", Qt.ControlModifier)
+    took = dialog.capture(Qt.Key_S, "\x13", Qt.ControlModifier | Qt.ShiftModifier)
+    seen.append((waiting, took, dialog.preview.text(),
+                 dialog.checks["CTRL"].isChecked(), dialog.checks["ALT"].isChecked()))
+    return dialog.try_accept()
+
+
+seen = []
+check(u"키를 눌러 조합을 잡음",
+      with_dialog(lambda: picking.choose_key(_key), _capture_combo)
+      and _key.get("key") == "s" and _key.get("modifiers") == ["CTRL", "SHIFT"]
+      and seen == [(True, True, u"Ctrl + Shift + s", True, False)], u"%r" % (seen,))
+check(u"속성 패널에 고른 조합이 보임",
+      field("key").text() == u"Ctrl + Shift + s", field("key").text())
+
+
+def _from_list(dialog):
+    seen.append(dialog.preview.text())
+    dialog.clear()
+    empty = not dialog.try_accept()
+    ok = dialog.pick_from_list("PRINTSCREEN")
+    return empty and ok and dialog.preview.text() == u"Print Screen" \
+        and dialog.try_accept()
+
+
+seen = []
+check(u"목록에서 고름 (조합키 없이)",
+      with_dialog(lambda: picking.choose_key(_key), _from_list)
+      and _key.get("key") == "PRINTSCREEN" and "modifiers" not in _key
+      and seen == [u"Ctrl + Shift + s"], u"%r" % (seen,))
+check(u"취소하면 그대로",
+      not with_dialog(lambda: picking.choose_key(_key),
+                      lambda d: d.pick_from_list("F5") and False)
+      and _key["key"] == "PRINTSCREEN")
+seen = []
+with_dialog(lambda: field("key").choose.click(),
+            lambda d: seen.append(type(d).__name__) and False)
+check(u"[선택...] 버튼이 키 선택 창을 연다", seen == ["KeyPickerDialog"])
+
+
+# ---------------------------------------------------------------------------
+section(u"이미지 참조 추적, 이름 변경, 삭제, 지정")
+
+images = window.images
+_user = _graph(u"이미지를 쓰는 쪽", 1)
+_user["nodes"] += [
+    {"type": "click", "image": "target.png", "id": "c1", "ui": {"x": 0, "y": 200}},
+    {"type": "drag", "id": "d1", "ui": {"x": 0, "y": 400},
+     "from": {"image": "target.png"}, "to": {"point": [1, 2]}},
+    {"type": "if", "id": "i1", "ui": {"x": 0, "y": 600},
+     "condition": {"type": "all", "conditions": [
+         {"type": "imageExists", "image": "target.png"}]}},
+    {"type": "click", "image": "other.png", "id": "c2", "ui": {"x": 0, "y": 800}}]
+_user["watch"] = {"type": "imageExists", "image": "target.png"}
+_write(macro_file("ImgUser"), _user)
+_sub = _graph(u"아이", 1)
+_sub["nodes"].append({"type": "waitImage", "image": "target.png", "id": "w1",
+                      "ui": {"x": 0, "y": 200}})
+_write(macro_file("ImgUser", "Kid"), _sub)
+_img_dir = os.path.dirname(macro_file("ImgUser"))
+_target = os.path.join(_img_dir, "target.png")
+shutil.copy(os.path.join(_folder, "button.png"), _target)
+shutil.copy(_target, os.path.join(_img_dir, "other.png"))
+os.makedirs(os.path.join(_img_dir, "@800x600"))
+shutil.copy(_target, os.path.join(_img_dir, "@800x600", "target.png"))
+_data = reopen("ImgUser")
+window.project.refresh()
+_users = images.users(_target)
+check(u"사용처: 이미지 칸, 드래그의 시작점, 조건 안, 감시 조건, 하위 매크로",
+      sorted(u"%s" % slot for _p, slot in _users)
+      == sorted(["c1", "d1", "i1", "w1", u"감시 조건"]), u"%r" % (_users,))
+check(u"@폴더의 변종도 같은 이미지로 센다",
+      len(images.users(os.path.join(_img_dir, "@800x600", "target.png"))) == 5)
+shutil.copy(_target, os.path.join(_folder, "target.png"))
+check(u"다른 매크로 폴더의 같은 이름은 세지 않는다",
+      images.users(os.path.join(_folder, "target.png")) == [])
+
+answers.yes = False
+answers.text = u"goal"
+answers.asked = []
+check(u"이름을 바꾸기 전에 사용처 수를 알리고 묻는다",
+      not window.rename_image(_target) and os.path.isfile(_target)
+      and u"5곳" in [e for e in answers.asked if e[0] == "yes_no"][0][2])
+answers.text = u"other.png"
+answers.asked = []
+check(u"이미 있는 이름은 거절", not window.rename_image(_target)
+      and "error" in answers.kinds())
+answers.yes = True
+answers.text = u"goal"
+document.graph.node("n1")["message"] = u"저장 안 한 수정"
+document.mark_dirty()
+answers.save = "save"
+check(u"이름 변경 (확장자를 붙여 줌, @폴더의 변종도 함께)",
+      window.rename_image(_target)
+      and os.path.isfile(os.path.join(_img_dir, "goal.png"))
+      and os.path.isfile(os.path.join(_img_dir, "@800x600", "goal.png"))
+      and not os.path.exists(_target))
+_saved = read_json(macro_file("ImgUser"))
+_by_id = dict((n["id"], n) for n in _saved["nodes"])
+check(u"참조를 모두 고침 (조건·드래그·감시 포함), 다른 이미지는 그대로",
+      _by_id["c1"]["image"] == "goal.png" and _by_id["d1"]["from"]["image"] == "goal.png"
+      and _by_id["i1"]["condition"]["conditions"][0]["image"] == "goal.png"
+      and _saved["watch"]["image"] == "goal.png" and _by_id["c2"]["image"] == "other.png"
+      and read_json(macro_file("ImgUser", "Kid"))["nodes"][-1]["image"] == "goal.png")
+check(u"열려 있던 매크로는 저장한 수정을 지킨 채 다시 읽는다",
+      _by_id["n1"]["message"] == u"저장 안 한 수정"
+      and document.graph.node("c1")["image"] == "goal.png" and not document.dirty
+      and images.users(os.path.join(_img_dir, "goal.png")).__len__() == 5)
+answers.save = "discard"
+
+_goal = os.path.join(_img_dir, "goal.png")
+answers.yes = False
+answers.asked = []
+check(u"삭제 전에 사용처를 알리고 묻는다",
+      not window.delete_image(_goal) and os.path.isfile(_goal)
+      and u"5곳" in answers.asked[-1][2] and u"되돌릴 수 없습니다" in answers.asked[-1][2])
+answers.yes = True
+check(u"승낙하면 그 파일만 삭제", window.delete_image(os.path.join(_img_dir, "other.png"))
+      and not os.path.exists(os.path.join(_img_dir, "other.png")) and os.path.isfile(_goal)
+      and not any(p.endswith("other.png") for p in window.project.paths()))
+check(u"프로젝트 패널의 이미지 메뉴가 실제 동작에 이어짐",
+      [e[0] if e else None for e in window.project.context_actions(_goal)]
+      == [u"선택한 노드의 이미지로 지정", None, u"이름 변경...", u"삭제", None,
+          u"탐색기에서 열기"])
+
+window.scene.select_ids([])
+app.processEvents()
+check(u"지정: 고른 노드가 없으면 알림",
+      not window.assign_image_to_selected(_goal) and u"먼저 선택" in window.status_text)
+window.scene.select_ids(["n1"])
+app.processEvents()
+check(u"지정: 이미지 칸이 없는 노드면 알림",
+      not window.assign_image_to_selected(_goal)
+      and u"이미지 매개변수가 없습니다" in window.status_text)
+window.scene.active_id = "c2"
+window.scene.select_ids(["c2"])
+app.processEvents()
+window.project.activate(_goal)
+check(u"지정: 더블클릭하면 고른 노드의 이미지가 됨",
+      document.graph.node("c2")["image"] == "goal.png" and document.dirty
+      and field("image").text() == "goal.png")
+check(u"지정: @폴더의 변종을 골라도 이름은 같다",
+      window.assign_image_to_selected(os.path.join(_img_dir, "@800x600", "goal.png"))
+      and document.graph.node("c2")["image"] == "goal.png")
+answers.yes = False
+check(u"지정: 다른 폴더의 이미지는 복사할지 묻는다",
+      not window.assign_image_to_selected(os.path.join(_folder, "button.png"))
+      and document.graph.node("c2")["image"] == "goal.png")
+answers.yes = True
+check(u"지정: 승낙하면 복사해서 이름만 넣는다",
+      window.assign_image_to_selected(os.path.join(_folder, "button.png"))
+      and document.graph.node("c2")["image"] == "button.png"
+      and os.path.isfile(os.path.join(_img_dir, "button.png")))
+
+
+# ---------------------------------------------------------------------------
+section(u"좌표계 대조, 기준 창 등록")
+
+answers.color = {"point": [10, 20], "rgb": [100, 110, 120]}
+answers.oculix_rgb = (102, 110, 119)
+check(u"색이 같으면 좌표계 일치", picking.verify_coordinates() is True
+      and u"좌표계 일치" in window.log.texts()[-1])
+answers.oculix_rgb = (10, 200, 30)
+check(u"색이 다르면 불일치를 알림", picking.verify_coordinates() is False
+      and u"불일치" in window.log.texts()[-1])
+answers.oculix_rgb = None
+check(u"OculiX 가 못 읽으면 확인할 곳을 알림", picking.verify_coordinates() is None
+      and u"환경 점검" in window.log.texts()[-1])
+answers.color = None
+check(u"찍기를 취소하면 끝", picking.verify_coordinates() is None)
+check(u"메뉴에 이어져 있음",
+      u"좌표계 대조 (OculiX와 비교)" in window.menu_labels(u"도구"))
+
+answers.save = "discard"
+_data = reopen("PickDemo")
+answers.found_window = {"class": "GameClass", "title": u"게임", "process": "g.exe",
+                        "client": [1, 30, 1364, 1072]}
+answers.point = (500, 500)
+
+
+def _register(dialog):
+    ok = dialog.scaling.register()
+    seen.append(dialog.scaling.state.text())
+    return ok and dialog.try_accept()
+
+
+seen = []
+check(u"기준 창 등록: 찍은 창의 지금 크기가 기준이 됨",
+      with_dialog(window.edit_settings, _register)
+      and _data["settings"]["scaling"] == {
+          "window": {"class": "GameClass", "title": u"게임"},
+          "client": [1, 30, 1364, 1072], "screen": _size}
+      and u"게임" in seen[0], u"%r" % (_data["settings"].get("scaling"),))
+answers.found_window = None
+answers.asked = []
+check(u"기준 창 등록: 창이 없으면 이유를 알리고 그대로",
+      not with_dialog(window.edit_settings, lambda d: d.scaling.register())
+      and "error" in answers.kinds())
+check(u"좌표 기준 칸이 속성 패널에 나타남 (해상도 대응을 쓸 때만)",
+      add_typed("click") is not None and field("space") is not None)
+check(u"6단계까지의 동작은 모두 옮겨졌다",
+      not [n for n, p in main_window.PENDING.items() if p <= 6],
+      u"%r" % ([n for n, p in main_window.PENDING.items() if p <= 6],))
+answers.save = "discard"
+document.macro.dirty = False
+reopen("GraphDemo")
+for _name in ("PickDemo", "ImgUser"):
     shutil.rmtree(os.path.join(MACROS_TEST, _name), ignore_errors=True)
 window.library.refresh()
 window.project.refresh()

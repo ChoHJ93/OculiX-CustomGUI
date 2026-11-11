@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGroupBox,
                                QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 import graph_model
-import keypicker
+import keynames
 import schema
 import theme
 
@@ -48,7 +48,7 @@ TARGET_FIELDS = [
      "help": u"이미지를 찾았을 때 그 중앙에서 이만큼 떨어진 곳을 잡는다. "
              u"좌표를 직접 준 경우에는 쓰이지 않는다"},
 ]
-# 화면에서 집는 버튼 (6단계에서 잇는다). 필드 타입 -> [(버튼 글, 설명)]
+# 화면에서 집는 버튼 (`picking.actions.PickActions`). 필드 타입 -> [(버튼 글, 설명)]
 PICK_BUTTONS = {
     "image": [(u"캡처", u"화면에서 영역을 끌어 이미지로 저장합니다."),
               (u"선택", u"이미 있는 이미지에서 고릅니다.")],
@@ -351,8 +351,8 @@ class PropertyPanel(QScrollArea):
     def _build_keycombo(self, row, target):
         # key 와 modifiers 를 한 필드로 다룬다. 이름을 손으로 치면 오타가 나기
         # 쉬워서 선택 창으로 고른다.
-        display = QLabel(keypicker.describe(target.get("key"),
-                                            target.get("modifiers")))
+        display = QLabel(keynames.describe(target.get("key"),
+                                           target.get("modifiers")))
         display.setFont(theme_qt.font(13, bold=True, mono=True))
         display.setStyleSheet("background: %s; color: %s; padding: 4px 8px;"
                               % (theme.BG_DARKEST, theme.ACCENT))
@@ -361,8 +361,9 @@ class PropertyPanel(QScrollArea):
         button.setProperty("accent", True)
         button.setToolTip(u"실제 키를 눌러 잡거나 목록에서 고릅니다.")
         button.clicked.connect(
-            lambda _checked=False: self.window.not_yet(u"키 선택"))
+            lambda _checked=False: self.window.picking.choose_key(target))
         row.addWidget(button)
+        display.choose = button
         return display
 
     def _build_macro_ref(self, row, field, target, changed):
@@ -489,12 +490,15 @@ class PropertyPanel(QScrollArea):
             entry.swatch.setFixedSize(26, 22)
             self._paint_swatch(entry.swatch, target.get(name))
             row.addWidget(entry.swatch)
+        entry.buttons = {}              # {버튼 글: 버튼}
         for text, tip in PICK_BUTTONS.get(ftype, []):
             button = QPushButton(text)
             button.setToolTip(tip)
             button.clicked.connect(
-                lambda _checked=False: self.window.not_yet(u"화면에서 집기"))
+                lambda _checked=False, label=text: self._pick(ftype, label, entry,
+                                                              target))
             row.addWidget(button)
+            entry.buttons[text] = button
         if ftype == "points":
             wipe = QPushButton(u"지우기")
             wipe.setToolTip(u"경유지를 모두 지웁니다.")
@@ -502,6 +506,15 @@ class PropertyPanel(QScrollArea):
                 lambda _checked=False: (entry.setText(u""), watched()))
             row.addWidget(wipe)
         return entry
+
+    def _pick(self, ftype, label, entry, target):
+        """칸 옆의 버튼. 화면에서 집어 이 칸에 넣는다."""
+        picking = self.window.picking
+        if ftype == "image":
+            if label == u"캡처":
+                return picking.capture_image(entry)
+            return picking.browse_image(entry)
+        return picking.pick_into(ftype, entry, target)
 
     @staticmethod
     def _paint_swatch(label, rgb):

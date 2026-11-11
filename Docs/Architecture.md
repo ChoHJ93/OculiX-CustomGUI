@@ -87,6 +87,7 @@
 | `paths.py` | 프로젝트 루트(파일 위치에서 계산)와 Java·OculiX JAR 찾기. **경로 상수는 여기에만 있다.** tkinter 비의존 |
 | `envcheck.py` | 실행 환경 점검 (`run_checks`: Python, Java, JAR, 프로젝트 파일, 화면보호기, 권한)과 점검 창 (`show`). 읽기만 한다 |
 | `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`). tkinter 비의존 |
+| `keynames.py` | OculiX 키 이름 60개, 조합키, `describe`. 두 편집기의 키 선택 창이 함께 쓴다. 화면 도구 비의존 |
 | `helptext.py` | 두 편집기가 함께 쓰는 긴 글과 상수 (`SHORTCUT_HELP`, `RECENT_LIMIT`, `NODE_ID_RE`, `LINKABLE_PREFIXES`). 화면 도구 비의존 |
 | `widgets.py` | 공용 위젯: `Tooltip`/`tip`, `MenuBar`(다크 메뉴 막대), `SearchPalette`+`filter_items`, `dark_titlebar` |
 | `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` | 테스트. 9절 참조 |
@@ -108,6 +109,10 @@ tkinter 편집기를 대체하려고 만드는 중이다. 계획·단계·결정
 | `macro_files.py` | `MacroFiles`: 매크로 이름 변경·복제·삭제·폴더로 정리·새 하위 매크로. 부르는 곳의 참조(호출 노드, 감시 목록)를 함께 고친다 |
 | `dialogs\macro_settings.py` | 매크로 설정 창: 이름, 실행 설정, `ParamEditor`(매개변수), `ScalingEditor`(해상도 대응). 초안에 편집하고 [확인] 때 넣는다 |
 | `dialogs\watch.py`, `environment.py` | 감시 설정 창 / 환경 점검 창 (`envcheck.run_checks` 결과 표시, Java·JAR 위치 지정) |
+| `picking\overlay.py`, `screen.py` | 화면을 덮고 클릭·드래그를 받는 창 (`PickSession`) / 픽셀 색·그 자리의 창 읽기 (Win32 물리 좌표 변환 포함) |
+| `picking\actions.py` | `PickActions` (`window.picking`): 속성 패널의 [찍기]·[드래그]·[캡처]·[선택] 이 부르는 동작, 찍은 값 → 기준 좌표 변환, 좌표계 대조 |
+| `picking\images.py`, `keys.py` | 이미지 선택 창과 `scan_images` / 키 선택 창과 Qt 키 → OculiX 키 이름 |
+| `image_files.py` | `ImageFiles` (`window.images`): 이미지 지정·이름 변경·삭제, 사용처 찾기 |
 | `scaling_qt.py` | 해상도 대응의 지금 상태(기준 창의 현재 크기)와 검사 경고 |
 | `tree_view.py` | `StepTree`: 트리 형식(`steps`) 매크로의 보기와 단계 조작. 자리는 경로 튜플로 가리킨다. 고친 뒤 `_changed()` |
 | `properties\form.py` | `PropertyPanel`: 스키마 필드 → 입력 위젯 (`build_field`), 아직 안 들어간 입력 반영(`flush`), forEach·호출 인자 편집 |

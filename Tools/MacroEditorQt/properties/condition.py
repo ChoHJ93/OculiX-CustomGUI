@@ -9,6 +9,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QGroupBox,
 
 import schema
 
+from dialogs import exec_dialog
+
 
 class ConditionEditor(QWidget):
 
@@ -165,7 +167,7 @@ def edit_condition_dialog(window, cond):
     # 이 창에서 고치는 것은 사본이다. 취소했는데 수정으로 기록되면 안 된다.
     panel.quiet += 1
     try:
-        accepted = dialog.exec() == QDialog.Accepted
+        accepted = exec_dialog(dialog)
         if accepted:
             panel.flush()               # 칸에 치던 값까지 넣은 뒤에 가져온다
             picked = dict(holder["cond"])

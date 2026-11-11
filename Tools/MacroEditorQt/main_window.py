@@ -37,11 +37,14 @@ import coords
 import scaling_qt
 import theme_qt
 import workspace
+from dialogs import exec_dialog
 from dialogs.environment import EnvironmentDialog
 from dialogs.macro_settings import MacroSettingsDialog
 from dialogs.watch import WatchDialog
 from document import Document
+from image_files import ImageFiles
 from macro_files import MacroFiles
+from picking.actions import PickActions
 from graph.actions import GraphActions
 from graph.view import GraphScene, GraphView
 from palette import SearchPalette
@@ -60,8 +63,6 @@ BAD_NAME_CHARS = '\\/:*?"<>|'
 
 # 아직 옮기지 않은 동작 {이름: Qt 전환 단계}. Docs\Qt-Migration.md 6절.
 PENDING = {
-    u"이미지 지정": 6, u"이미지 이름 변경": 6, u"이미지 삭제": 6,
-    u"화면에서 집기": 6, u"키 선택": 6, u"좌표계 대조": 6,
     u"실행": 7, u"선택한 노드부터 실행": 7, u"이어서 실행": 7,
     u"일시정지 / 재개": 7, u"중지": 7,
 }
@@ -84,6 +85,8 @@ class MainWindow(QMainWindow):
         # 그래프 편집 동작. (QWidget.actions() 와 겹치지 않게 editing 이라 부른다)
         self.editing = GraphActions(self)
         self.files = MacroFiles(self)   # 이름 변경·복제·삭제 같은 파일 조작
+        self.images = ImageFiles(self)  # 이미지 지정·이름 변경·삭제
+        self.picking = PickActions(self)    # 화면에서 집기, 캡처, 키 선택
         self.env_dialog = None          # 열려 있는 환경 점검 창
         self.palette = None             # 열려 있는 검색 팔레트
         # 검사에서 문제가 나온 노드 {id: "err" | "warn"}. 다음 검사나 다른
@@ -249,7 +252,8 @@ class MainWindow(QMainWindow):
         add(m_tools, u"노드 보기 초기화", self.reset_view)
         m_tools.addSeparator()
         add(m_tools, u"환경 점검...", self.show_environment, key=u"도구/환경 점검")
-        add(m_tools, u"좌표계 대조 (OculiX와 비교)", pending=u"좌표계 대조")
+        add(m_tools, u"좌표계 대조 (OculiX와 비교)",
+            self.picking.verify_coordinates)
         add(m_tools, u"화면 정보", self.show_screen_info)
         m_tools.addSeparator()
         add(m_tools, u"실행 로그 폴더 열기", self.open_log_folder)
@@ -392,15 +396,15 @@ class MainWindow(QMainWindow):
     def foldarize_macro(self, ref):
         return self.files.foldarize(ref)
 
-    # 다른 모듈(패널)이 부르는, 아직 옮기지 않은 동작들
-    def assign_image_to_selected(self, _path):
-        return self.not_yet(u"이미지 지정")
+    # 프로젝트 패널이 부르는 이미지 조작. 실제 일은 `image_files.ImageFiles` 가 한다.
+    def assign_image_to_selected(self, path):
+        return self.images.assign(path)
 
-    def rename_image(self, _path):
-        return self.not_yet(u"이미지 이름 변경")
+    def rename_image(self, path):
+        return self.images.rename(path)
 
-    def delete_image(self, _path):
-        return self.not_yet(u"이미지 삭제")
+    def delete_image(self, path):
+        return self.images.delete(path)
 
     # ------------------------------------------------------------ 대화상자
     # 테스트가 바꿔 끼운다. 화면 코드의 다른 곳에서 QMessageBox 를 직접 쓰지 않는다.
@@ -445,7 +449,7 @@ class MainWindow(QMainWindow):
 
     def run_dialog(self, dialog):
         """값을 고치는 대화상자를 띄우고 기다린다. [확인] 으로 닫혔으면 True."""
-        return dialog.exec() == QDialog.Accepted
+        return exec_dialog(dialog)
 
     def show_error(self, title, text):
         QMessageBox.critical(self, title, text)

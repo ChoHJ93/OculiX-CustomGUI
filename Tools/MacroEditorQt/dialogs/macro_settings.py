@@ -193,8 +193,12 @@ class ScalingEditor(QWidget):
         self._show()
 
     def register(self):
-        # 화면에서 창을 찍는 것은 '화면에서 집기' 와 함께 옮긴다 (전환 6단계).
-        self.window.not_yet(u"화면에서 집기")
+        """게임 창을 눌러 그 창의 지금 크기를 기준으로 삼는다."""
+        spec = self.window.picking.pick_scaling_spec()
+        if spec is None:
+            return False
+        self.set_spec(spec)
+        return True
 
     def screen_space(self):
         return self.space.currentIndex() == 1
@@ -241,8 +245,7 @@ class MacroSettingsDialog(QDialog):
         region_row.addWidget(self.region, 1)
         pick = QPushButton(u"드래그")
         pick.setToolTip(u"화면에서 끌어 영역을 넣습니다.")
-        pick.clicked.connect(
-            lambda _checked=False: window.not_yet(u"화면에서 집기"))
+        pick.clicked.connect(lambda _checked=False: self.pick_region())
         region_row.addWidget(pick)
         form.addRow(u"기본 검색 영역", region_row)
         layout.addLayout(form)
@@ -261,6 +264,14 @@ class MacroSettingsDialog(QDialog):
 
         layout.addWidget(ok_cancel(self, self.try_accept))
         self.setMinimumWidth(480)
+
+    def pick_region(self):
+        """화면에서 끌어 기본 검색 영역을 넣는다."""
+        stored = self.window.picking.pick_plain_region()
+        if stored is None:
+            return False
+        self.region.setText(u"%d, %d, %d, %d" % tuple(stored))
+        return True
 
     def _entry_text(self, key):
         widget = self.entries[key]
