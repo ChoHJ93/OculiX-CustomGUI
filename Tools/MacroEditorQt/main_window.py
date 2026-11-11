@@ -21,8 +21,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDockWidget,
                                QFileDialog, QInputDialog, QLabel, QMainWindow,
                                QMenu, QMessageBox, QPlainTextEdit,
                                QStackedWidget, QToolBar, QToolButton,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                               QWidget)
+                               QVBoxLayout, QWidget)
 
 import envcheck
 import helptext
@@ -45,6 +44,7 @@ from properties.form import PropertyPanel
 from panels.library import LibraryPanel, SubMacroPanel
 from panels.log import LogPanel
 from panels.project import ProjectPanel
+from tree_view import PICK_STEP, StepTree
 
 TITLE = u"OculiX 매크로 편집기"
 QT_GEOMETRY = "qt_geometry"         # layout.json 의 키. tkinter 편집기의
@@ -54,7 +54,6 @@ BAD_NAME_CHARS = '\\/:*?"<>|'
 
 # 아직 옮기지 않은 동작 {이름: Qt 전환 단계}. Docs\Qt-Migration.md 6절.
 PENDING = {
-    u"그래프로 변환": 4,
     u"매크로 설정": 5, u"감시 설정": 5, u"환경 점검": 5, u"화면 정보": 5,
     u"좌표계 대조": 5, u"새 하위 매크로": 5, u"매크로 이름 변경": 5,
     u"매크로 복제": 5, u"매크로 삭제": 5, u"폴더로 정리": 5,
@@ -128,12 +127,8 @@ class MainWindow(QMainWindow):
         self.view = GraphView(self._update_status_info)
         self.view.host = self
         self.stack.addWidget(self.view)
-        self.tree_note = QLabel(
-            u"트리 형식 매크로입니다.\n\n"
-            u"이 편집기(Qt, 개발 중)는 아직 트리 형식을 보여 주지 못합니다.\n"
-            u"「매크로 편집기.bat」 의 편집기로 열어 주세요.")
-        self.tree_note.setAlignment(Qt.AlignCenter)
-        self.stack.addWidget(self.tree_note)
+        self.tree = StepTree(self)      # 트리 형식(steps) 매크로일 때 보인다
+        self.stack.addWidget(self.tree)
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(holder)
 
@@ -225,8 +220,8 @@ class MainWindow(QMainWindow):
         add(m_edit, u"노드 추가 검색...\tTab", self.open_node_palette)
         add(m_edit, u"노드 찾기...", self.open_node_finder, "Ctrl+F")
         m_edit.addSeparator()
-        add(m_edit, u"복제", self.editing.duplicate_selection, "Ctrl+D")
-        add(m_edit, u"사용 / 해제", self.editing.toggle_enabled)
+        add(m_edit, u"복제", self.duplicate_selection, "Ctrl+D")
+        add(m_edit, u"사용 / 해제", self.toggle_enabled)
 
         m_run = bar.addMenu(u"실행")
         add(m_run, u"실행", shortcut="F5", pending=u"실행")
@@ -244,7 +239,7 @@ class MainWindow(QMainWindow):
         add(m_tools, u"매크로 설정...", pending=u"매크로 설정")
         add(m_tools, u"감시 설정...", pending=u"감시 설정")
         m_tools.addSeparator()
-        add(m_tools, u"그래프로 변환 (트리 형식 → 노드)", pending=u"그래프로 변환")
+        add(m_tools, u"그래프로 변환 (트리 형식 → 노드)", self.convert_to_graph)
         add(m_tools, u"노드 자동 정렬", self.editing.auto_layout)
         add(m_tools, u"노드 보기 초기화", self.reset_view)
         m_tools.addSeparator()
@@ -444,6 +439,7 @@ class MainWindow(QMainWindow):
             self.rebuild_scene()
         else:
             self.problems = {}          # 다른 매크로의 표식을 끌고 오지 않는다
+            self.tree.reset()
             self._release_scene()
             self._build_scene()
             self.focus_opened_macro()
@@ -453,12 +449,13 @@ class MainWindow(QMainWindow):
         self._update_title()
 
     def _build_scene(self):
-        """지금 매크로의 장면을 새로 짓는다. 그래프가 아니면 안내를 보인다."""
+        """지금 매크로의 장면을 새로 짓는다. 그래프가 아니면 단계 트리를 보인다."""
         document = self.document
         if document.mode != "graph":
             self.scene = None
             self.view.setScene(None)
-            self.stack.setCurrentWidget(self.tree_note)
+            self.stack.setCurrentWidget(self.tree)
+            self.tree.refresh()
             return
         self.scene = GraphScene(document.graph, document.resource_dir,
                                 on_modified=document.mark_dirty)
@@ -482,9 +479,14 @@ class MainWindow(QMainWindow):
         self._release_scene()
         self._build_scene()
         if self.scene is None:
+            # 트리 형식. 같은 단계를 계속 고르고 있어도 값은 바뀌었을 수 있다.
+            self.properties.rebuild()
             return
         if view_state:
             self.view.restore_view_state(view_state)
+        else:
+            # 방금까지 트리였다 (그래프 변환을 다시 실행). 보던 자리가 없다.
+            self.focus_opened_macro()
         self.scene.active_id = active if active in self.scene.items_by_id else None
         self.scene.select_ids(select)
         self._on_selection_changed()
@@ -553,7 +555,26 @@ class MainWindow(QMainWindow):
             self.scene.select_ids([target])
         return True
 
+    def on_step_selected(self):
+        """트리 형식에서 고른 단계가 바뀌었다. 속성 패널을 맞춘다."""
+        if self.document.mode == "graph":
+            return
+        step = self.tree.selected_step()
+        bucket = self.tree.bucket_label()
+        if step is not None:
+            self.properties.show_node(step)
+            self.set_status(u"선택: %s" % schema.summarize(step))
+        elif bucket:
+            self.properties.show_node(
+                None, u"'%s' 안에 넣을 단계를 [단계 추가]로 고르세요." % bucket)
+        else:
+            self.properties.show_node(None, PICK_STEP)
+        self._update_status_info()
+
     def _on_selection_changed(self):
+        if self.document.mode != "graph":
+            self.on_step_selected()
+            return
         active = self.active_id()
         node = self.document.graph.node(active) if active is not None else None
         if node is not None:
@@ -565,6 +586,9 @@ class MainWindow(QMainWindow):
     def node_edited(self, node):
         """속성 패널이 노드의 값을 고쳤다. 실행 취소 기록과 노드 그림을 맞춘다."""
         self.document.mark_dirty()
+        if self.document.mode != "graph":
+            self.tree.refresh_labels()
+            return
         item = self.scene.items_by_id.get(node.get("id")) \
             if self.scene is not None and node is not None else None
         if item is not None:
@@ -694,8 +718,8 @@ class MainWindow(QMainWindow):
             self.log_line(u"경고: 편집기가 모르는 단계가 있습니다: %s"
                           % ", ".join(u"%s" % t for t in unknown), "err")
         if document.mode != "graph":
-            self.log_line(u"트리 형식 매크로입니다. 이 편집기(Qt, 개발 중)는 아직 "
-                          u"트리 형식을 보여 주지 못합니다.", "info")
+            self.log_line(u"트리 형식 매크로입니다. [도구 > 그래프로 변환] 으로 "
+                          u"노드 그래프로 바꿀 수 있습니다.", "info")
         missing = document.macro.missing_images()
         if missing:
             self.log_line(u"경고: 없는 이미지 %d건 - %s"
@@ -859,8 +883,43 @@ class MainWindow(QMainWindow):
     # ============================================================ 편집 / 보기
 
     def add_step(self, step_type):
-        """툴바의 [단계 추가]. 보이는 화면의 왼쪽 위 근처에 놓는다."""
+        """툴바의 [단계 추가]. 그래프면 보이는 화면의 왼쪽 위 근처에 놓고,
+        트리면 고른 단계의 아래(묶음 단계면 그 안)에 넣는다."""
+        if self.document.mode != "graph":
+            self.properties.flush()
+            return self.tree.add_step(step_type)
         return self.editing.add_node(step_type)
+
+    def duplicate_selection(self):
+        if self.document.mode != "graph":
+            self.properties.flush()
+            return self.tree.duplicate_step()
+        return self.editing.duplicate_selection()
+
+    def toggle_enabled(self):
+        if self.document.mode != "graph":
+            self.properties.flush()
+            return self.tree.toggle_step()
+        return self.editing.toggle_enabled()
+
+    def convert_to_graph(self):
+        """트리 형식을 노드 그래프로 바꾼다. 실행 취소로 되돌릴 수 있다."""
+        self.properties.flush()
+        if self.document.mode == "graph":
+            self.show_info(u"변환", u"이미 그래프 형식입니다.")
+            return False
+        if not self.ask_yes_no(
+                u"그래프로 변환",
+                u"트리 형식을 노드 그래프로 바꿉니다.\n"
+                u"중첩 구조가 실행 연결로 펼쳐지며 동작은 같습니다.\n\n"
+                u"저장하기 전에는 실행 취소(Ctrl+Z)로 되돌릴 수 있습니다.\n"
+                u"원본을 남기려면 변환 후 [다른 이름으로 저장] 을 쓰세요."):
+            return False
+        self.document.convert_to_graph()
+        self.editing.auto_layout()
+        self.log_line(u"그래프로 변환: 노드 %d개" % self.document.macro.count(), "ok")
+        self.set_status(u"그래프로 변환했습니다")
+        return True
 
     def insert_call_node(self, ref=None):
         """목록 패널의 [호출 노드 추가]."""

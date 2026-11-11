@@ -105,6 +105,7 @@ tkinter 편집기를 대체하려고 만드는 중이다. 계획·단계·결정
 | `workspace.py` | 매크로 폴더 위치와 목록. `workspace.MACROS_DIR` 은 부를 때마다 읽는다 (테스트가 바꿔 끼운다) |
 | `graph\items.py`, `graph\view.py` | 노드·연결선 항목 / `GraphScene`(데이터를 직접 고치고 `on_modified` 호출), `GraphView`(이동·확대·연결 끌기, 키·우클릭·끌어다 놓기) |
 | `graph\actions.py` | `GraphActions` (`window.editing`): 추가·삭제·복사/붙여넣기·복제·정렬·찾기·호출 대상 검사·우클릭 메뉴 내용. 고친 뒤 `_commit()` |
+| `tree_view.py` | `StepTree`: 트리 형식(`steps`) 매크로의 보기와 단계 조작. 자리는 경로 튜플로 가리킨다. 고친 뒤 `_changed()` |
 | `properties\form.py` | `PropertyPanel`: 스키마 필드 → 입력 위젯 (`build_field`), 아직 안 들어간 입력 반영(`flush`), forEach·호출 인자 편집 |
 | `properties\condition.py`, `values.py` | 조건 편집기(재귀)와 조건 편집 창 / 칸의 글자 ↔ 저장 값 변환 |
 | `palette.py` | `SearchPalette`: 노드 추가 검색(Tab)과 노드 찾기(Ctrl+F)가 함께 쓰는 팝업 |

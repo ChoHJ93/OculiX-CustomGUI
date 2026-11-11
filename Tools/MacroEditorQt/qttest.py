@@ -436,8 +436,8 @@ window.save_macro()
 answers.file = macro_file("Example")
 answers.asked = []
 check(u"파일을 골라 열기", window.open_macro() and document.mode == "tree")
-check(u"트리 형식이면 안내를 보인다",
-      window.stack.currentWidget() is window.tree_note and window.scene is None
+check(u"트리 형식이면 단계 트리를 보인다",
+      window.stack.currentWidget() is window.tree and window.scene is None
       and any(u"트리 형식" in t for t in window.log.texts()))
 check(u"트리 형식의 제목줄과 상태줄",
       window.view_header.text().startswith(u"단계 트리")
@@ -1032,10 +1032,9 @@ window.document.macro.dirty = False
 
 answers.file = macro_file("Example")
 window.open_macro()
-check(u"트리 형식에서는 그래프 편집이 안 된다고 알린다",
-      window.add_step("wait") is None and window.status_text == u"노드 모드에서만 됩니다"
-      and window.open_node_palette() is None and window.open_node_finder() is None
-      and not editing.auto_layout())
+check(u"트리 형식에서는 그래프 전용 동작이 안 된다고 알린다",
+      window.open_node_palette() is None and window.status_text == u"노드 모드에서만 됩니다"
+      and window.open_node_finder() is None and not editing.auto_layout())
 answers.asked = []
 check(u"트리 형식에서 호출 노드 추가는 이유를 알린다",
       window.insert_call_node("GraphDemo") is None and answers.kinds() == ["info"])
@@ -1533,6 +1532,277 @@ check(u"트리 형식도 검사한다", len(window.log.texts()) > _mark
       and panel.node is None)
 check(u"3단계까지의 동작은 모두 옮겨졌다",
       not [n for n, p in main_window.PENDING.items() if p <= 3])
+
+
+# ---------------------------------------------------------------------------
+section(u"트리 형식: 중첩 구조 표시")
+
+import model as editor_model  # noqa: E402
+import schema as editor_schema  # noqa: E402
+import tree_view  # noqa: E402
+
+tree = window.tree
+
+
+def tree_macro(folder, steps, **extra):
+    """트리 형식 매크로를 파일로 만들고 연다."""
+    data = editor_model.Macro.blank(folder)
+    data["steps"] = steps
+    data.update(extra)
+    _write(macro_file(folder), data)
+    answers.save = "discard"
+    window.open_macro_path(macro_file(folder))
+    app.processEvents()
+    return window.document.macro
+
+
+def step_types():
+    return [s["type"] for s in window.document.macro.steps]
+
+
+_nested = [{"type": "repeat", "times": 2, "steps": [
+    {"type": "if", "condition": {"type": "imageExists", "image": "a.png"},
+     "then": [{"type": "click", "point": [1, 2]}], "else": [{"type": "break"}]}]},
+    {"type": "log", "message": u"끝", "enabled": False}]
+_macro = tree_macro("TreeNested", _nested)
+_shown = tree.labels()
+check(u"트리 형식이면 단계 트리가 가운데에 보임",
+      document.mode == "tree" and window.stack.currentWidget() is tree
+      and window.view_header.text().startswith(u"단계 트리"))
+check(u"최상위 항목 2개", tree.tree.topLevelItemCount() == 2)
+check(u"단계 5개", sum(1 for p, _t in _shown if tree_view.is_step_path(p)) == 5,
+      u"%r" % (_shown,))
+check(u"묶음 표시줄 3개 (반복 본문 / 참일 때 / 거짓일 때)",
+      [t for p, t in _shown if not tree_view.is_step_path(p)]
+      == [u"[반복 본문]", u"[참일 때]", u"[거짓일 때]"],
+      u"%r" % ([t for p, t in _shown if not tree_view.is_step_path(p)],))
+check(u"깊이 3단계 경로", (0, "steps", 0, "then", 0) in tree.items)
+check(u"글은 단계 요약과 같음",
+      tree.items[(1,)].text(0) == editor_schema.summarize(_macro.get((1,))))
+check(u"쓰지 않는 단계는 사용 칸에 표시",
+      tree.items[(1,)].text(1) == u"—" and tree.items[(0,)].text(1) == u"O")
+check(u"모두 펼쳐서 보임", all(i.isExpanded() for p, i in tree.items.items()
+                          if i.childCount()))
+check(u"고른 것이 없으면 속성 패널이 안내를 보임",
+      window.properties.node is None
+      and window.properties.note == tree_view.PICK_STEP)
+check(u"상태줄에 단계 수", u"단계 5개" in window.status_info.text(),
+      window.status_info.text())
+check(u"단계를 고르면 그 단계의 폼", tree.select((0,))
+      and window.properties.node is _macro.get((0,))
+      and window.properties.widget_for("times") is not None)
+check(u"표시줄을 고르면 무엇을 할지 알림", tree.select((0, "steps"))
+      and window.properties.node is None
+      and u"반복 본문" in (window.properties.note or u""))
+QTest.mouseClick(tree.tree.viewport(), Qt.LeftButton, Qt.NoModifier,
+                 tree.tree.visualItemRect(tree.items[(1,)]).center())
+check(u"마우스로 눌러 고름", tree.current_path == (1,)
+      and window.properties.node is _macro.get((1,)))
+check(u"보기만 해서는 수정으로 치지 않음", not document.dirty)
+
+
+# ---------------------------------------------------------------------------
+section(u"트리 형식: 단계 조작")
+
+_macro = tree_macro("TreeOps", [{"type": "log", "message": "a"},
+                                {"type": "wait", "seconds": 1},
+                                {"type": "click", "point": [5, 6]}])
+tree.select((0,))
+check(u"아래로 옮김", tree.move_step(1) and step_types() == ["wait", "log", "click"]
+      and tree.current_path == (1,) and document.dirty, u"%r" % (step_types(),))
+document.flush_history()
+check(u"옮긴 것을 되돌림", window.undo() and step_types() == ["log", "wait", "click"]
+      and document.mode == "tree" and window.stack.currentWidget() is tree)
+check(u"되돌린 뒤 속성 패널은 새 단계를 가리킴",
+      window.properties.node is None
+      or window.properties.node is tree.selected_step())
+check(u"다시 실행", window.redo() and step_types() == ["wait", "log", "click"])
+tree.select((0,))
+document.macro.dirty = False
+check(u"맨 위에서 위로는 그대로", not tree.move_step(-1) and not document.dirty
+      and step_types() == ["wait", "log", "click"])
+tree.select((2,))
+check(u"맨 아래에서 아래로는 그대로", not tree.move_step(1))
+
+tree.select((1,))
+check(u"사용 해제", window.toggle_enabled()
+      and document.macro.get((1,)).get("enabled") is False
+      and tree.items[(1,)].text(1) == u"—" and tree.current_path == (1,))
+check(u"다시 사용 (키를 지움)", window.toggle_enabled()
+      and "enabled" not in document.macro.get((1,))
+      and tree.items[(1,)].text(1) == u"O")
+
+window.actions_by_name[u"복제"].trigger()
+check(u"편집 > 복제 (Ctrl+D)", step_types() == ["wait", "log", "log", "click"]
+      and tree.current_path == (2,), u"%r" % (step_types(),))
+tree.tree.setFocus()
+QTest.keyClick(tree.tree, Qt.Key_Delete)
+check(u"Delete 키로 삭제", step_types() == ["wait", "log", "click"]
+      and tree.current_path is None, u"%r" % (step_types(),))
+check(u"고른 것이 없으면 조작이 아무 일도 하지 않음",
+      not tree.delete_step() and not tree.duplicate_step()
+      and not tree.toggle_step() and not tree.move_step(1)
+      and step_types() == ["wait", "log", "click"])
+
+tree.select((1,))
+_entries = tree.menu_entries()
+check(u"단계의 우클릭 메뉴",
+      [e[0] if e else None for e in _entries]
+      == [u"위로", u"아래로", u"복제 (Ctrl+D)", u"사용/해제", None, u"삭제 (Delete)"])
+_entries[0][1]()
+check(u"메뉴의 [위로]", step_types() == ["log", "wait", "click"])
+
+
+# ---------------------------------------------------------------------------
+section(u"트리 형식: 단계 추가")
+
+_macro = tree_macro("TreeAdd", [{"type": "log", "message": "a"},
+                                {"type": "log", "message": "b"}])
+window.add_step("wait")
+check(u"고른 것이 없으면 맨 끝에", step_types() == ["log", "log", "wait"]
+      and tree.current_path == (2,) and window.properties.node is _macro.get((2,)))
+tree.select((0,))
+window.add_step("click")
+check(u"단계를 골랐으면 바로 아래에", step_types() == ["log", "click", "log", "wait"]
+      and tree.current_path == (1,), u"%r" % (step_types(),))
+tree.select((3,))
+window.add_step("if")
+tree.select((4,))
+window.add_step("log")
+check(u"조건 분기를 골랐으면 [참일 때] 안으로",
+      len(_macro.get((4,))["then"]) == 1 and not _macro.get((4,))["else"]
+      and tree.current_path == (4, "then", 0))
+tree.select((4, "else"))
+check(u"표시줄의 우클릭 메뉴는 안내만",
+      tree.menu_entries() == [(tree_view.BUCKET_HINT, None)])
+window.add_step("wait")
+check(u"[거짓일 때] 표시줄을 골랐으면 그 안으로",
+      [s["type"] for s in _macro.get((4,))["else"]] == ["wait"]
+      and tree.current_path == (4, "else", 0))
+check(u"표시줄에서는 복제·삭제가 안 됨", tree.select((4, "then"))
+      and not tree.duplicate_step() and not tree.delete_step())
+_added = []
+for _stype in editor_schema.STEP_TYPES:
+    tree.select(None)
+    try:
+        window.add_step(_stype)
+        app.processEvents()
+        if window.properties.node is None or window.properties.node["type"] != _stype:
+            _added.append(_stype)
+    except Exception as exc:
+        _added.append(u"%s: %s" % (_stype, exc))
+check(u"모든 단계 종류를 트리에 추가하고 폼을 만든다", not _added, u"%r" % (_added,))
+
+tree.select((4,))
+answers.yes = False
+answers.asked = []
+check(u"자식이 있는 단계는 지우기 전에 묻는다",
+      not tree.delete_step() and answers.kinds() == ["yes_no"]
+      and _macro.get((4,))["type"] == "if")
+answers.yes = True
+_before = _macro.count()
+check(u"승낙하면 자식까지 지움", tree.delete_step() and _macro.count() == _before - 3)
+
+
+# ---------------------------------------------------------------------------
+section(u"트리 형식: 값 편집, 검사, 저장")
+
+_macro = tree_macro("TreeEdit", [{"type": "log", "message": "a"},
+                                 {"type": "log", "message": "b"}])
+tree.select((0,))
+_field = window.properties.widget_for("message")
+_field.setText(u"고친 글")
+_field.editingFinished.emit()
+check(u"값을 고치면 데이터와 트리의 글이 바뀜",
+      _macro.get((0,))["message"] == u"고친 글"
+      and u"고친 글" in tree.items[(0,)].text(0) and document.dirty,
+      tree.items[(0,)].text(0))
+window.properties.widget_for("message").setText(u"치다 만 글")
+tree.select((1,))
+check(u"다른 단계를 고르면 치던 값이 먼저 들어감",
+      _macro.get((0,))["message"] == u"치다 만 글"
+      and window.properties.node is _macro.get((1,)))
+window.properties.widget_for("message").setText(u"저장 직전")
+check(u"저장하면 치던 값까지 저장", window.save_macro()
+      and [s["message"] for s in read_json(macro_file("TreeEdit"))["steps"]]
+      == [u"치다 만 글", u"저장 직전"] and not document.dirty)
+check(u"저장한 파일은 트리 형식 그대로",
+      "nodes" not in read_json(macro_file("TreeEdit")))
+document.flush_history()
+tree.select((1,))
+window.properties.widget_for("message").setText(u"되돌릴 글")
+window.undo()
+check(u"실행 취소는 치던 값을 넣은 뒤 되돌린다",
+      document.macro.get((1,))["message"] == u"저장 직전"
+      and tree.current_path == (1,)
+      and window.properties.node is document.macro.get((1,)))
+check(u"정상인 트리는 검사 통과", window.validate_macro())
+_macro = tree_macro("TreeBad", [{"type": "repeat", "steps": [],
+                                 "while": {"type": "imageExists", "image": "a.png"}}])
+check(u"최대 반복이 빠진 조건 반복을 검사가 잡음",
+      not window.validate_macro()
+      and any(u"maxIterations" in t for t in window.log.texts()[-4:]))
+tree.select((0,))
+_check = window.properties.widget_for("enabled")
+check(u"속성 패널에서 사용을 끄면 트리에도 보임",
+      _check is not None and (_check.click() or True)
+      and document.macro.get((0,)).get("enabled") is False
+      and tree.items[(0,)].text(1) == u"—")
+
+
+# ---------------------------------------------------------------------------
+section(u"트리 → 그래프 변환")
+
+_macro = tree_macro("TreeConvert", _nested,
+                    params=[{"name": "who", "type": "string"}])
+_steps_before = read_json(macro_file("TreeConvert"))["steps"]
+answers.yes = False
+answers.asked = []
+check(u"변환 전에 묻고, 거절하면 그대로",
+      not window.convert_to_graph() and answers.kinds() == ["yes_no"]
+      and document.mode == "tree" and not document.dirty)
+answers.yes = True
+check(u"변환하면 노드 그래프가 보임",
+      window.convert_to_graph() and document.mode == "graph"
+      and window.stack.currentWidget() is window.view and window.scene is not None
+      and window.view_header.text().startswith(u"노드 그래프"))
+_g = document.graph
+check(u"단계가 모두 노드가 됨", len(_g.nodes) == 5
+      and len(window.scene.node_items()) == 5 and _g.entry == "n1",
+      u"%d" % len(_g.nodes))
+check(u"중첩이 연결로 펼쳐짐",
+      sorted((l["from"], l["pin"], l["to"]) for l in _g.links)
+      == [("n1", "body", "n2"), ("n1", "completed", "n5"),
+          ("n2", "false", "n4"), ("n2", "true", "n3")],
+      u"%r" % (sorted((l["from"], l["pin"], l["to"]) for l in _g.links),))
+check(u"트리 전용 항목은 남지 않음",
+      "steps" not in document.macro.data
+      and not any(k in n for n in _g.nodes for k in ("then", "else", "steps")))
+check(u"매개변수 같은 최상위 항목은 그대로 넘어감",
+      document.macro.data.get("params") == [{"name": "who", "type": "string"}])
+check(u"변환 뒤 노드가 겹치지 않게 정렬됨",
+      len(set((n["ui"]["x"], n["ui"]["y"]) for n in _g.nodes)) == 5)
+check(u"변환은 수정으로 치고 파일은 아직 그대로",
+      document.dirty and "steps" in read_json(macro_file("TreeConvert")))
+check(u"변환한 그래프에 정의 오류가 없음", document.graph.validate()[0] == [])
+answers.asked = []
+check(u"이미 그래프면 알리고 끝", not window.convert_to_graph()
+      and answers.kinds() == ["info"])
+document.flush_history()
+check(u"변환을 되돌리면 트리로 돌아옴",
+      window.undo() and document.mode == "tree"
+      and window.stack.currentWidget() is tree and window.scene is None
+      and document.macro.data.get("steps") == _steps_before
+      and "nodes" not in document.macro.data)
+check(u"되돌린 트리가 다시 그려짐", tree.tree.topLevelItemCount() == 2
+      and (0, "steps", 0, "else", 0) in tree.items)
+check(u"다시 실행하면 그래프로", window.redo() and document.mode == "graph"
+      and window.scene is not None and len(window.scene.node_items()) == 5)
+check(u"저장하면 그래프 형식으로 남음", window.save_macro()
+      and "steps" not in read_json(macro_file("TreeConvert"))
+      and len(read_json(macro_file("TreeConvert"))["nodes"]) == 5)
+check(u"4단계까지의 동작은 모두 옮겨졌다",
+      not [n for n, p in main_window.PENDING.items() if p <= 4])
 
 
 # ---------------------------------------------------------------------------

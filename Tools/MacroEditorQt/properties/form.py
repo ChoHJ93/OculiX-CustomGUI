@@ -76,6 +76,7 @@ class PropertyPanel(QScrollArea):
         QScrollArea.__init__(self)
         self.window = window
         self.node = None
+        self.note = None                # 노드가 없을 때 보일 글. None 이면 그래프 도움말
         self.fields = []                # [(target dict, 필드 이름, 위젯)]
         self._commits = []              # [(위젯, 아직 안 넣었나?, 넣기)]
         self._flushing = False
@@ -151,11 +152,13 @@ class PropertyPanel(QScrollArea):
 
     # ------------------------------------------------------------------ 구성
 
-    def show_node(self, node):
-        if node is self.node:
+    def show_node(self, node, note=None):
+        """`node` 의 폼을 보인다. None 이면 `note` (없으면 그래프 조작 도움말)."""
+        if node is self.node and note == self.note:
             return
         self.flush()                    # 떠나는 노드의 입력을 먼저 넣는다
         self.node = node
+        self.note = note
         self.rebuild()
 
     def rebuild(self):
@@ -163,7 +166,7 @@ class PropertyPanel(QScrollArea):
         self.clear(self.box)
         node = self.node
         if node is None:
-            self.box.addWidget(dim_label(EMPTY_HELP, small=False))
+            self.box.addWidget(dim_label(self.note or EMPTY_HELP, small=False))
             self.box.addStretch(1)
             return
         stype = node.get("type")

@@ -25,6 +25,7 @@ import workspace
 class Document(QObject):
 
     # 매크로가 통째로 바뀌었다. "new" | "open" | "restore"(실행 취소) | "reload"
+    # | "convert"(트리 -> 그래프)
     changed = Signal(str)
     # 이름·수정 표시·저장 위치가 바뀌었다 (창 제목, 상태줄)
     titleChanged = Signal()
@@ -82,6 +83,28 @@ class Document(QObject):
         target = self.macro.save(path)
         self.titleChanged.emit()
         return target
+
+    def convert_to_graph(self):
+        """트리 형식을 그래프 형식으로 바꾼다. 이미 그래프면 False.
+
+        같은 dict 를 비우고 채운다 - 실행 취소 기록이 이어져서 변환도 한 단계로
+        되돌릴 수 있다. `from_tree` 는 이름·설정·단계만 옮기므로, 그 밖의 최상위
+        항목(매개변수, 감시 설정 등)은 여기서 그대로 넘긴다.
+        """
+        if self.macro.is_graph:
+            return False
+        self.flush_history()
+        before = self.macro.data
+        after = graph_model.from_tree(before).data
+        for key, value in before.items():
+            if key != "steps" and key not in after:
+                after[key] = value
+        before.clear()
+        before.update(after)
+        self._sync_mode()
+        self.changed.emit("convert")
+        self.mark_dirty()
+        return True
 
     # ------------------------------------------------------------------ 정보
 
