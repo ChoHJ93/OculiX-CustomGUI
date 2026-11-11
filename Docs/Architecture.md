@@ -87,6 +87,7 @@
 | `paths.py` | 프로젝트 루트(파일 위치에서 계산)와 Java·OculiX JAR 찾기. **경로 상수는 여기에만 있다.** tkinter 비의존 |
 | `envcheck.py` | 실행 환경 점검 (`run_checks`: Python, Java, JAR, 프로젝트 파일, 화면보호기, 권한)과 점검 창 (`show`). 읽기만 한다 |
 | `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`). tkinter 비의존 |
+| `helptext.py` | 두 편집기가 함께 쓰는 긴 글과 상수 (`SHORTCUT_HELP`, `RECENT_LIMIT`). 화면 도구 비의존 |
 | `widgets.py` | 공용 위젯: `Tooltip`/`tip`, `MenuBar`(다크 메뉴 막대), `SearchPalette`+`filter_items`, `dark_titlebar` |
 | `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` | 테스트. 9절 참조 |
 | `testdata\Example\` | 테스트가 읽는 매크로와 이미지 (트리 형식 예제, `never_matches.png`). 사용자의 `Macros\` 대신 이것을 쓴다 |
@@ -98,7 +99,12 @@ tkinter 편집기를 대체하려고 만드는 중이다. 계획·단계·결정
 
 | 파일 | 책임 |
 |---|---|
-| `app.py` | 진입점. `create_app()`, 창, `--shot` (창을 PNG 로 저장하고 끝냄) |
+| `app.py` | 진입점. `create_app()`, 시작할 매크로 정하기, `--shot` (창을 PNG 로 저장하고 끝냄), 시작 실패 기록 |
+| `main_window.py` | `MainWindow`: 메뉴, 툴바, 상태줄, 도킹 패널, 설정 저장·복원, 열기·저장·예제·최근. 대화상자는 `ask_*`/`show_*` 로만. 아직 옮기지 않은 동작은 `PENDING` 표 |
+| `document.py` | `Document`: 열린 매크로의 상태. 로드/저장, `mark_dirty()`, 실행 취소(`history` 스냅샷), 참조 → 경로. 시그널 `changed`/`titleChanged`/`historyChanged` |
+| `workspace.py` | 매크로 폴더 위치와 목록. `workspace.MACROS_DIR` 은 부를 때마다 읽는다 (테스트가 바꿔 끼운다) |
+| `graph\items.py`, `graph\view.py` | 노드·연결선 항목 / `GraphScene`(데이터를 직접 고치고 `on_modified` 호출), `GraphView`(이동·확대·연결 끌기) |
+| `panels\library.py`, `project.py`, `log.py` | 매크로 라이브러리·하위 매크로 목록 / 프로젝트 트리와 미리보기 / 실행 로그 |
 | `shared_path.py` | import 경로. 다른 모듈보다 먼저 import 한다. **이 폴더의 모듈 이름은 `Tools\MacroEditor` 것과 겹치면 안 된다** (`qttest` 가 확인) |
 | `coords.py` | Win32 물리 좌표 ↔ 매크로(OculiX) 좌표. Qt 는 DPI 인식 프로세스라 Win32 직접 호출이 물리 좌표를 준다. Qt 비의존 |
 | `theme_qt.py` | 다크 테마 (`QPalette`), 글꼴. 색은 `theme.py` 상수 |
