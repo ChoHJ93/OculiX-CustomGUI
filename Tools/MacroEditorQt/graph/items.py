@@ -27,6 +27,7 @@ THUMB_MAX_H = 64
 THUMB_PAD = 6
 THUMB_GAP = 6
 THUMB_LABEL_H = 13
+COLLAPSE_H = 16                 # 이미지 접기 줄
 PAD = 8
 CORNER = 7
 PIN_SIZE = 5
@@ -134,7 +135,10 @@ class NodeItem(QGraphicsItem):
             path = self.model.resolve_image(name)
             if path:
                 images.append((label, path))
-        if images:
+        self.image_count = len(images)
+        # 접어 둔 상태는 노드의 ui 에 저장돼 매크로를 다시 열어도 유지된다
+        self.collapsed = bool((node.get("ui") or {}).get("imagesCollapsed"))
+        if images and not self.collapsed:
             count = len(images)
             slot_w = THUMB_MAX_W if count == 1 else max(
                 28, (NODE_W - PAD * 2 - THUMB_GAP * (count - 1)) // count)
@@ -151,12 +155,22 @@ class NodeItem(QGraphicsItem):
             if count > 1:
                 self.thumb_row_h += THUMB_LABEL_H
         height = HEADER_H + max(1, len(self.pins)) * PIN_ROW_H
+        if self.image_count:
+            # 접기 줄은 접었을 때도 남는다. 다시 펼 수 있어야 한다.
+            height += COLLAPSE_H
         if self.thumbs:
             height += self.thumb_row_h + THUMB_PAD * 2
         if self.detail:
             height += DETAIL_H
         self.prepareGeometryChange()
         self.height = height + PAD
+
+    def collapse_rect(self):
+        """이미지 접기 줄 (노드 안 좌표). 이미지가 없으면 None."""
+        if not self.image_count:
+            return None
+        top = HEADER_H + max(1, len(self.pins)) * PIN_ROW_H
+        return QRectF(2, top, NODE_W - 4, COLLAPSE_H)
 
     def boundingRect(self):
         return QRectF(-PIN_HIT, -4, NODE_W + PIN_HIT * 2, self.height + 8)
@@ -214,7 +228,9 @@ class NodeItem(QGraphicsItem):
 
         body = QRectF(0, 0, NODE_W, self.height)
         if selected:
-            outline = QPen(QColor(theme.WARN), 2.5)
+            # 속성 패널에 보이는 노드(활성 노드)는 더 굵게
+            outline = QPen(QColor(theme.WARN),
+                           3.2 if node_id == self.model.active_id else 2.2)
         elif node_id == graph.entry:
             outline = QPen(QColor(theme.OK), 2)
         else:
@@ -250,6 +266,20 @@ class NodeItem(QGraphicsItem):
         if with_text:
             self._paint_text(painter, node, node_id, ntype, in_type, disabled)
         cursor_y = HEADER_H + max(1, len(self.pins)) * PIN_ROW_H
+        if self.image_count:
+            if with_text:
+                painter.setFont(Fonts.small)
+                painter.setPen(QColor(theme.FG_DIM))
+                painter.drawText(QRectF(10, cursor_y, 14, COLLAPSE_H),
+                                 Qt.AlignVCenter | Qt.AlignLeft,
+                                 u"▶" if self.collapsed else u"▼")
+                painter.setPen(QColor(theme.FG_FAINT))
+                painter.drawText(
+                    QRectF(24, cursor_y, NODE_W - 34, COLLAPSE_H),
+                    Qt.AlignVCenter | Qt.AlignLeft,
+                    (u"이미지 %d장" % self.image_count) if self.collapsed
+                    else u"이미지")
+            cursor_y += COLLAPSE_H
         if self.thumbs:
             cursor_y = self._paint_thumbs(painter, cursor_y, with_text)
         if self.detail and with_text:
@@ -344,7 +374,8 @@ class NodeItem(QGraphicsItem):
                 wire.refresh()
             if not self.model.loading:
                 ui = self.node.setdefault("ui", {})
-                x, y = self.pos().x(), self.pos().y()
+                # 매크로 파일에는 정수로 적는다 (tkinter 편집기와 같은 형식)
+                x, y = int(round(self.pos().x())), int(round(self.pos().y()))
                 if ui.get("x") != x or ui.get("y") != y:
                     ui["x"], ui["y"] = x, y
                     self.model.notify_modified()

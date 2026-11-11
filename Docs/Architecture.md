@@ -103,7 +103,9 @@ tkinter 편집기를 대체하려고 만드는 중이다. 계획·단계·결정
 | `main_window.py` | `MainWindow`: 메뉴, 툴바, 상태줄, 도킹 패널, 설정 저장·복원, 열기·저장·예제·최근. 대화상자는 `ask_*`/`show_*` 로만. 아직 옮기지 않은 동작은 `PENDING` 표 |
 | `document.py` | `Document`: 열린 매크로의 상태. 로드/저장, `mark_dirty()`, 실행 취소(`history` 스냅샷), 참조 → 경로. 시그널 `changed`/`titleChanged`/`historyChanged` |
 | `workspace.py` | 매크로 폴더 위치와 목록. `workspace.MACROS_DIR` 은 부를 때마다 읽는다 (테스트가 바꿔 끼운다) |
-| `graph\items.py`, `graph\view.py` | 노드·연결선 항목 / `GraphScene`(데이터를 직접 고치고 `on_modified` 호출), `GraphView`(이동·확대·연결 끌기) |
+| `graph\items.py`, `graph\view.py` | 노드·연결선 항목 / `GraphScene`(데이터를 직접 고치고 `on_modified` 호출), `GraphView`(이동·확대·연결 끌기, 키·우클릭·끌어다 놓기) |
+| `graph\actions.py` | `GraphActions` (`window.editing`): 추가·삭제·복사/붙여넣기·복제·정렬·찾기·호출 대상 검사·우클릭 메뉴 내용. 고친 뒤 `_commit()` |
+| `palette.py` | `SearchPalette`: 노드 추가 검색(Tab)과 노드 찾기(Ctrl+F)가 함께 쓰는 팝업 |
 | `panels\library.py`, `project.py`, `log.py` | 매크로 라이브러리·하위 매크로 목록 / 프로젝트 트리와 미리보기 / 실행 로그 |
 | `shared_path.py` | import 경로. 다른 모듈보다 먼저 import 한다. **이 폴더의 모듈 이름은 `Tools\MacroEditor` 것과 겹치면 안 된다** (`qttest` 가 확인) |
 | `coords.py` | Win32 물리 좌표 ↔ 매크로(OculiX) 좌표. Qt 는 DPI 인식 프로세스라 Win32 직접 호출이 물리 좌표를 준다. Qt 비의존 |

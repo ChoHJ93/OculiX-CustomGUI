@@ -9,17 +9,38 @@ import os
 
 import shared_path  # noqa: F401
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QMimeData, Qt
 from PySide6.QtWidgets import (QLabel, QListWidget, QMenu, QPushButton,
                                QVBoxLayout, QWidget)
 
 import workspace
+from graph.view import MACRO_REF_MIME
 
 MARK_SELF = u"● "
 MARK_NONE = u"   "
 LOOSE_SUFFIX = u"   ⚠ Macros 루트"
 EMPTY_LIBRARY = u"   (Macros 폴더가 비어 있습니다)"
 EMPTY_SUBS = u"   (없음 — [새 하위 매크로]로 추가)"
+
+
+class RefList(QListWidget):
+    """매크로 목록. 항목을 그래프로 끌어다 놓으면 호출 노드가 된다."""
+
+    def __init__(self, ref_at):
+        QListWidget.__init__(self)
+        self.ref_at = ref_at            # 줄 번호 -> 매크로 참조 (없으면 None)
+        self.setDragEnabled(True)
+        self.setDragDropMode(QListWidget.DragOnly)
+
+    def mimeTypes(self):
+        return [MACRO_REF_MIME]
+
+    def mimeData(self, items):
+        data = QMimeData()
+        ref = self.ref_at(self.row(items[0])) if items else None
+        if ref:
+            data.setData(MACRO_REF_MIME, ref.encode("utf-8"))
+        return data
 
 
 def _button(text, slot, tip, accent=False):
@@ -40,7 +61,8 @@ class LibraryPanel(QWidget):
         self.refs = []                  # [(참조, 이름)]
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
-        self.list = QListWidget()
+        self.list = RefList(self.ref_at)
+        self.list.setToolTip(u"더블클릭: 편집하러 열기\n그래프로 끌어다 놓기: 호출 노드 추가")
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._on_context_menu)
         self.list.itemDoubleClicked.connect(lambda _item: self.open_selected())
@@ -66,11 +88,13 @@ class LibraryPanel(QWidget):
     def labels(self):
         return [self.list.item(i).text() for i in range(self.list.count())]
 
-    def selected_ref(self):
-        row = self.list.currentRow()
+    def ref_at(self, row):
         if row < 0 or row >= len(self.refs):
             return None
         return self.refs[row][0]
+
+    def selected_ref(self):
+        return self.ref_at(self.list.currentRow())
 
     def select_ref(self, ref):
         for row, (candidate, _name) in enumerate(self.refs):
@@ -132,7 +156,8 @@ class SubMacroPanel(QWidget):
         self.header.setWordWrap(True)
         self.header.setEnabled(False)   # 흐린 글자
         layout.addWidget(self.header)
-        self.list = QListWidget()
+        self.list = RefList(self.ref_at)
+        self.list.setToolTip(u"더블클릭: 편집하러 열기\n그래프로 끌어다 놓기: 호출 노드 추가")
         self.list.itemDoubleClicked.connect(lambda _item: self.open_selected())
         layout.addWidget(self.list)
         self.parent_button = _button(
@@ -174,11 +199,13 @@ class SubMacroPanel(QWidget):
     def labels(self):
         return [self.list.item(i).text() for i in range(self.list.count())]
 
-    def selected_ref(self):
-        row = self.list.currentRow()
+    def ref_at(self, row):
         if row < 0 or row >= len(self.refs):
             return None
         return self.refs[row][0]
+
+    def selected_ref(self):
+        return self.ref_at(self.list.currentRow())
 
     def open_selected(self):
         ref = self.selected_ref()

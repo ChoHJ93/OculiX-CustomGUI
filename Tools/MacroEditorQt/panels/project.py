@@ -22,7 +22,7 @@ ICON_IMAGE = u"🖼"
 ICON_FILE = u"📄"
 IMAGE_EXT = (".png", ".gif")
 
-PREVIEW_W, PREVIEW_H = 220, 130
+PREVIEW_W, PREVIEW_H = 220, 96
 COLOURS = {"folder": theme.FG, "macro": "#9ecbff", "image": "#c3e88d",
            "other": theme.FG_FAINT}
 PATH_ROLE = Qt.UserRole
@@ -61,7 +61,7 @@ class ProjectPanel(QWidget):
 
         self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setMinimumHeight(PREVIEW_H + 10)
+        self.preview.setFixedHeight(PREVIEW_H + 10)
         self.preview.setStyleSheet("background: %s;" % theme.BG_DARKEST)
         layout.addWidget(self.preview)
         self.info = QLabel()
@@ -203,6 +203,9 @@ class ProjectPanel(QWidget):
     def _on_select(self):
         path = self.selected_path()
         self.preview.clear()
+        # 미리보기 칸은 이미지를 골랐을 때만 자리를 차지한다. 늘 두면 좁은
+        # 패널에서 폴더 트리가 몇 줄밖에 안 보인다.
+        self.preview.setVisible(False)
         if not path:
             self.info.setText(u"")
             return
@@ -228,6 +231,7 @@ class ProjectPanel(QWidget):
                 shown = pixmap.scaled(PREVIEW_W, PREVIEW_H, Qt.KeepAspectRatio,
                                       Qt.SmoothTransformation)
             self.preview.setPixmap(shown)
+            self.preview.setVisible(True)
             self.info.setText(u"%s · %d x %d · %d bytes"
                               % (name, pixmap.width(), pixmap.height(), size))
             return

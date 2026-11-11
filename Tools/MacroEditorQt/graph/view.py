@@ -18,8 +18,9 @@ import os
 import shared_path  # noqa: F401
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QGraphicsScene, QGraphicsView
+from PySide6.QtGui import QColor, QCursor, QPainter, QPen
+from PySide6.QtWidgets import (QApplication, QGraphicsScene, QGraphicsView,
+                               QMenu)
 
 import graph_model
 import theme
@@ -32,6 +33,8 @@ GRID_MAJOR = "#2a2a34"
 GRID_STEP = 32.0
 
 ZOOM_MIN, ZOOM_MAX = 0.15, 3.0
+# 라이브러리 목록에서 끌어 온 매크로 참조 (panels.library 가 싣는다)
+MACRO_REF_MIME = "application/x-oculix-macro-ref"
 FIT_MARGIN = 60
 
 
@@ -44,6 +47,9 @@ class GraphScene(QGraphicsScene):
         self.image_dir = image_dir
         self.on_modified = on_modified
         self.loading = True             # 짓는 동안의 위치 설정은 수정이 아니다
+        self.on_link_changed = None     # (출발 id, 핀, 도착 id 또는 None) - 로그용
+        # 활성 노드: 속성 패널에 보이는 하나. 여럿을 골랐을 때 마지막에 누른 것.
+        self.active_id = None
         self.items_by_id = {}
         self.wire_items = {}            # (from, pin) -> WireItem
         self.setItemIndexMethod(QGraphicsScene.BspTreeIndex)
@@ -118,6 +124,8 @@ class GraphScene(QGraphicsScene):
             if item is not None:
                 item.update()
         self.notify_modified()
+        if self.on_link_changed:
+            self.on_link_changed(source_id, pin, target_id)
         return True
 
 
@@ -136,8 +144,27 @@ class GraphView(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFrameShape(QGraphicsView.NoFrame)
         self.setBackgroundBrush(QColor(BG))
+        # 범위 선택은 사각형 안에 **완전히** 들어온 것만 잡는다. 빽빽한
+        # 그래프에서 옆 노드가 딸려오지 않는다.
+        self.setRubberBandSelectionMode(Qt.ContainsItemShape)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAcceptDrops(True)
+        self.host = None                # 편집 동작을 맡는 창 (MainWindow)
         self._pan_from = None
         self._connect = None            # 끌고 있는 임시 연결선
+        self._remove_base = None        # Alt 범위 선택을 시작할 때의 선택
+
+    def focusNextPrevChild(self, _next):
+        # Tab 을 다음 위젯으로 넘기지 않는다. 여기서는 노드 검색을 연다.
+        return False
+
+    def pointer_scene_pos(self):
+        """마우스가 이 보기 위에 있으면 그 자리의 장면 좌표 (x, y). 밖이면 None."""
+        pos = self.viewport().mapFromGlobal(QCursor.pos())
+        if not self.viewport().rect().contains(pos):
+            return None
+        spot = self.mapToScene(pos)
+        return spot.x(), spot.y()
 
     def zoom(self):
         return self.transform().m11()
@@ -256,11 +283,25 @@ class GraphView(QGraphicsView):
             self._pan_from = event.position().toPoint()
             self.setCursor(Qt.ClosedHandCursor)
             return
-        if event.button() == Qt.LeftButton:
+        if event.button() == Qt.LeftButton and self.scene() is not None:
             pos = event.position().toPoint()
             node = self._node_at(pos)
+            removing = bool(event.modifiers() & Qt.AltModifier)
+            if node is None and removing:
+                # Alt + 빈 곳 드래그: 범위 안의 노드를 선택에서 뺀다
+                self._remove_base = set(self.scene().selected_ids())
             if node is not None:
-                pin = node.pin_at(node.mapFromScene(self.mapToScene(pos)))
+                local = node.mapFromScene(self.mapToScene(pos))
+                # 접기 줄이 몸통보다 먼저다. 몸통으로 넘어가면 드래그가 시작된다.
+                strip = node.collapse_rect()
+                if strip is not None and strip.contains(local) and self.host:
+                    self.host.editing.toggle_images(node.node_id)
+                    return
+                if removing:
+                    node.setSelected(False)     # 빼낸 노드를 끌고 다니지 않는다
+                    return
+                self.scene().active_id = node.node_id
+                pin = node.pin_at(local)
                 if pin is not None:
                     wire = WireItem(node, pin)
                     wire.loose_end = self.mapToScene(pos)
@@ -300,3 +341,96 @@ class GraphView(QGraphicsView):
                 self.scene().set_link(source_id, wire.pin, target.node_id)
             return
         QGraphicsView.mouseReleaseEvent(self, event)
+        if event.button() == Qt.LeftButton and self._remove_base is not None:
+            base, self._remove_base = self._remove_base, None
+            if self.scene() is not None:
+                inside = set(self.scene().selected_ids())
+                self.scene().select_ids(base - inside)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() != Qt.LeftButton or self.scene() is None or not self.host:
+            QGraphicsView.mouseDoubleClickEvent(self, event)
+            return
+        pos = event.position().toPoint()
+        node = self._node_at(pos)
+        if node is not None:
+            if node.node.get("type") == "call":
+                self.host.open_macro_ref(node.node.get("macro"))
+            return
+        if self.items(pos):
+            return                      # 연결선 위 - 빈 곳이 아니다
+        spot = self.mapToScene(pos)
+        self.host.open_node_palette((spot.x(), spot.y()),
+                                    event.globalPosition().toPoint())
+
+    def keyPressEvent(self, event):
+        host = self.host
+        if host is None or self.scene() is None:
+            QGraphicsView.keyPressEvent(self, event)
+            return
+        key = event.key()
+        ctrl = bool(event.modifiers() & Qt.ControlModifier)
+        if key == Qt.Key_Tab:
+            at = self.pointer_scene_pos()
+            host.open_node_palette(at, QCursor.pos() if at else None)
+        elif key == Qt.Key_Delete:
+            host.editing.delete_selection()
+        elif ctrl and key == Qt.Key_C:
+            host.editing.copy_selection()
+        elif ctrl and key == Qt.Key_V:
+            host.editing.paste_clipboard(at=self.pointer_scene_pos())
+        else:
+            QGraphicsView.keyPressEvent(self, event)
+
+    def contextMenuEvent(self, event):
+        host = self.host
+        if host is None or self.scene() is None:
+            return
+        node = self._node_at(event.pos())
+        spot = self.mapToScene(event.pos())
+        at = (spot.x(), spot.y())
+        if node is not None:
+            if not node.isSelected():
+                # 고르지 않은 노드를 우클릭하면 그 노드로 선택을 옮긴다
+                self.scene().active_id = node.node_id
+                self.scene().select_ids([node.node_id])
+            entries = host.editing.node_menu(node.node_id, at)
+        else:
+            entries = host.editing.empty_menu(at, event.globalPos())
+        menu = QMenu(self)
+        fill_menu(menu, entries)
+        menu.exec(event.globalPos())
+
+    # ------------------------------------------------- 라이브러리에서 끌어다 놓기
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(MACRO_REF_MIME) and self.scene() is not None:
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        data = event.mimeData()
+        if not data.hasFormat(MACRO_REF_MIME) or self.host is None \
+                or self.scene() is None:
+            event.ignore()
+            return
+        ref = bytes(data.data(MACRO_REF_MIME)).decode("utf-8")
+        event.acceptProposedAction()
+        self.host.editing.drop_call_node(
+            ref, self.mapToScene(event.position().toPoint()))
+
+
+def fill_menu(menu, entries):
+    """[(글, 동작)] 을 메뉴로. None 은 구분선, 동작이 list 면 하위 메뉴."""
+    for entry in entries:
+        if entry is None:
+            menu.addSeparator()
+        elif isinstance(entry[1], list):
+            fill_menu(menu.addMenu(entry[0]), entry[1])
+        else:
+            menu.addAction(entry[0]).triggered.connect(
+                lambda _checked=False, run=entry[1]: run())

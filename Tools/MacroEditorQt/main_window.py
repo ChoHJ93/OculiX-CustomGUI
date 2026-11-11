@@ -37,7 +37,9 @@ import coords
 import theme_qt
 import workspace
 from document import Document
+from graph.actions import GraphActions
 from graph.view import GraphScene, GraphView
+from palette import SearchPalette
 from panels.library import LibraryPanel, SubMacroPanel
 from panels.log import LogPanel
 from panels.project import ProjectPanel
@@ -50,8 +52,6 @@ BAD_NAME_CHARS = '\\/:*?"<>|'
 
 # 아직 옮기지 않은 동작 {이름: Qt 전환 단계}. Docs\Qt-Migration.md 6절.
 PENDING = {
-    u"노드 추가 검색": 2, u"노드 찾기": 2, u"복제": 2, u"사용 / 해제": 2,
-    u"단계 추가": 2, u"호출 노드 추가": 2, u"노드 자동 정렬": 2,
     u"매크로 검사": 3,
     u"그래프로 변환": 4,
     u"매크로 설정": 5, u"감시 설정": 5, u"환경 점검": 5, u"화면 정보": 5,
@@ -77,6 +77,9 @@ class MainWindow(QMainWindow):
         self.env_results = []
         self.actions_by_name = {}
         self._restored_layout = False
+        # 그래프 편집 동작. (QWidget.actions() 와 겹치지 않게 editing 이라 부른다)
+        self.editing = GraphActions(self)
+        self.palette = None             # 열려 있는 검색 팔레트
 
         self.setWindowTitle(TITLE)
         self.resize(*DEFAULT_SIZE)
@@ -118,6 +121,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.view_header)
         self.stack = QStackedWidget()
         self.view = GraphView(self._update_status_info)
+        self.view.host = self
         self.stack.addWidget(self.view)
         self.tree_note = QLabel(
             u"트리 형식 매크로입니다.\n\n"
@@ -167,7 +171,7 @@ class MainWindow(QMainWindow):
         self.resizeDocks([docks["library"], docks["properties"]], [280, 360],
                          Qt.Horizontal)
         self.resizeDocks([docks["library"], docks["submacros"], docks["project"]],
-                         [200, 170, 330], Qt.Vertical)
+                         [190, 250, 300], Qt.Vertical)
         self.resizeDocks([docks["log"]], [170], Qt.Vertical)
 
     def showEvent(self, event):
@@ -214,11 +218,11 @@ class MainWindow(QMainWindow):
         self.redo_action = add(m_edit, u"다시 실행", self.redo,
                                ["Ctrl+Y", "Ctrl+Shift+Z"])
         m_edit.addSeparator()
-        add(m_edit, u"노드 추가 검색...\tTab", pending=u"노드 추가 검색")
-        add(m_edit, u"노드 찾기...", shortcut="Ctrl+F", pending=u"노드 찾기")
+        add(m_edit, u"노드 추가 검색...\tTab", self.open_node_palette)
+        add(m_edit, u"노드 찾기...", self.open_node_finder, "Ctrl+F")
         m_edit.addSeparator()
-        add(m_edit, u"복제", shortcut="Ctrl+D", pending=u"복제")
-        add(m_edit, u"사용 / 해제", pending=u"사용 / 해제")
+        add(m_edit, u"복제", self.editing.duplicate_selection, "Ctrl+D")
+        add(m_edit, u"사용 / 해제", self.editing.toggle_enabled)
 
         m_run = bar.addMenu(u"실행")
         add(m_run, u"실행", shortcut="F5", pending=u"실행")
@@ -237,7 +241,7 @@ class MainWindow(QMainWindow):
         add(m_tools, u"감시 설정...", pending=u"감시 설정")
         m_tools.addSeparator()
         add(m_tools, u"그래프로 변환 (트리 형식 → 노드)", pending=u"그래프로 변환")
-        add(m_tools, u"노드 자동 정렬", pending=u"노드 자동 정렬")
+        add(m_tools, u"노드 자동 정렬", self.editing.auto_layout)
         add(m_tools, u"노드 보기 초기화", self.reset_view)
         m_tools.addSeparator()
         add(m_tools, u"환경 점검...", pending=u"환경 점검", key=u"도구/환경 점검")
@@ -321,7 +325,7 @@ class MainWindow(QMainWindow):
                               u"캔버스에서 Tab 을 누르면 이름으로 바로 찾습니다.")
         menu = QMenu(add_button)
         menu.addAction(u"검색해서 추가...\tTab").triggered.connect(
-            lambda _checked=False: self.not_yet(u"노드 추가 검색"))
+            lambda _checked=False: self.open_node_palette())
         menu.addSeparator()
         for group, entries in schema.grouped_types().items():
             sub = menu.addMenu(group)
@@ -338,7 +342,7 @@ class MainWindow(QMainWindow):
         button("check", u"✓ 검사 (F7)", lambda: self.not_yet(u"매크로 검사"),
                u"실행하지 않고 매크로의 문제를 찾습니다.\n"
                u"문제가 있는 노드에 표식이 붙고, 로그의 노드 id 를 누르면 그 노드로 갑니다.")
-        button("find", u"노드 찾기 (Ctrl+F)", lambda: self.not_yet(u"노드 찾기"),
+        button("find", u"노드 찾기 (Ctrl+F)", self.open_node_finder,
                u"id, 이름, 내용으로 노드를 찾아 이동합니다 (Ctrl+F)")
         button("entry", u"⌖ 시작 노드로 이동", self.goto_entry_node,
                u"시작 노드가 화면 가운데 오도록 보는 위치를 옮깁니다.")
@@ -369,12 +373,6 @@ class MainWindow(QMainWindow):
         return False
 
     # 다른 모듈(패널)이 부르는, 아직 옮기지 않은 동작들
-    def add_step(self, _step_type):
-        return self.not_yet(u"단계 추가")
-
-    def insert_call_node(self, _ref=None):
-        return self.not_yet(u"호출 노드 추가")
-
     def new_submacro(self):
         return self.not_yet(u"새 하위 매크로")
 
@@ -438,31 +436,71 @@ class MainWindow(QMainWindow):
 
     def _on_document_changed(self, kind):
         """매크로가 통째로 바뀌었다. 가운데 화면과 패널을 다시 맞춘다."""
-        keep_view = kind in ("restore", "reload")
-        view_state = self.view.view_state() if keep_view and self.scene else None
-        picked = self.picked_ids() if keep_view else []
-        self._release_scene()
-
-        document = self.document
-        if document.mode == "graph":
-            self.scene = GraphScene(document.graph, document.resource_dir,
-                                    on_modified=document.mark_dirty)
-            self.scene.selectionChanged.connect(self._on_selection_changed)
-            self.view.setScene(self.scene)
-            self.stack.setCurrentWidget(self.view)
-            if view_state:
-                self.view.restore_view_state(view_state)
-                self.scene.select_ids(picked)
-            else:
-                self.focus_opened_macro()
+        if kind in ("restore", "reload"):
+            self.rebuild_scene()
         else:
-            self.scene = None
-            self.view.setScene(None)
-            self.stack.setCurrentWidget(self.tree_note)
+            self._release_scene()
+            self._build_scene()
+            self.focus_opened_macro()
         self.library.refresh()
         self.submacros.refresh()
         self._on_selection_changed()
         self._update_title()
+
+    def _build_scene(self):
+        """지금 매크로의 장면을 새로 짓는다. 그래프가 아니면 안내를 보인다."""
+        document = self.document
+        if document.mode != "graph":
+            self.scene = None
+            self.view.setScene(None)
+            self.stack.setCurrentWidget(self.tree_note)
+            return
+        self.scene = GraphScene(document.graph, document.resource_dir,
+                                on_modified=document.mark_dirty)
+        self.scene.on_link_changed = self._log_link
+        self.scene.selectionChanged.connect(self._on_selection_changed)
+        self.view.setScene(self.scene)
+        self.stack.setCurrentWidget(self.view)
+
+    def rebuild_scene(self, select=None, active=None):
+        """데이터가 바뀐 뒤 장면을 다시 짓는다. 보던 자리는 그대로 둔다.
+
+        `select` 를 주지 않으면 지금 고른 노드를 유지한다 (없어진 것은 빠진다).
+        """
+        had_scene = self.scene is not None and shiboken6.isValid(self.scene)
+        view_state = self.view.view_state() if had_scene else None
+        if select is None:
+            select = self.picked_ids()
+        if active is None and had_scene:
+            active = self.scene.active_id
+        self._release_scene()
+        self._build_scene()
+        if self.scene is None:
+            return
+        if view_state:
+            self.view.restore_view_state(view_state)
+        self.scene.active_id = active if active in self.scene.items_by_id else None
+        self.scene.select_ids(select)
+        self._on_selection_changed()
+
+    def _log_link(self, source_id, pin, target_id):
+        if target_id is None:
+            self.log_line(u"연결 해제: %s.%s" % (source_id, pin))
+        else:
+            self.log_line(u"연결: %s.%s -> %s" % (source_id, pin, target_id))
+
+    def active_id(self):
+        """속성 패널에 보일 노드. 고른 것 중 마지막에 누른 것, 없으면 그래프 순서로 첫째."""
+        picked = self.picked_ids()
+        if not picked:
+            return None
+        if self.scene.active_id in picked:
+            return self.scene.active_id
+        wanted = set(picked)
+        for node in self.document.graph.nodes:
+            if node.get("id") in wanted:
+                return node["id"]
+        return picked[0]
 
     def _release_scene(self):
         """떠나는 장면이 더는 이 창을 부르지 않게 한다.
@@ -485,22 +523,35 @@ class MainWindow(QMainWindow):
         return self.scene.selected_ids()
 
     def focus_opened_macro(self):
-        """막 연 매크로의 보는 위치를 잡는다. 지난번에 고른 노드를 다시 고른다."""
+        """막 연 매크로의 보는 위치를 잡는다. 옮겼으면 True.
+
+        100% 배율에서, 마지막으로 고른 노드를 가운데에 둔다. 그게 없으면
+        (기록이 없거나 지워졌으면) 시작 노드로 간다. 전체를 한눈에 보려면
+        [도구 > 노드 보기 초기화].
+        """
         if self.scene is None:
-            return
+            return False
         self.view.resetTransform()
-        self.view.fit_all()
-        last = self.document.graph.last_selected
-        if last and last in self.scene.items_by_id:
-            self.scene.select_ids([last])
+        graph = self.document.graph
+        target = graph.last_selected
+        picked_before = target in self.scene.items_by_id if target else False
+        if not picked_before:
+            target = graph.entry
+        if not target or not self.view.center_on_node(target):
+            self.view.centerOn(0, 0)
+            return False
+        if picked_before:
+            self.scene.active_id = target
+            self.scene.select_ids([target])
+        return True
 
     def _on_selection_changed(self):
         self.properties.clear()
-        picked = self.picked_ids()
-        if len(picked) == 1:
-            node = self.document.graph.node(picked[0])
+        active = self.active_id()
+        if active is not None:
+            node = self.document.graph.node(active)
             # 마지막으로 고른 노드. 편집 내용이 아니라서 수정 표시를 하지 않는다.
-            self.document.graph.last_selected = picked[0]
+            self.document.graph.last_selected = active
             rows = [(u"종류", schema.step_label(node.get("type"))),
                     (u"id", node.get("id"))]
             summary = schema.summarize(node)
@@ -780,6 +831,39 @@ class MainWindow(QMainWindow):
         return True
 
     # ============================================================ 편집 / 보기
+
+    def add_step(self, step_type):
+        """툴바의 [단계 추가]. 보이는 화면의 왼쪽 위 근처에 놓는다."""
+        return self.editing.add_node(step_type)
+
+    def insert_call_node(self, ref=None):
+        """목록 패널의 [호출 노드 추가]."""
+        if not ref:
+            self.set_status(u"목록에서 매크로를 먼저 고르세요")
+            return None
+        if self.document.mode != "graph":
+            self.show_info(u"노드 모드 필요",
+                           u"호출 노드는 노드 그래프에서만 추가할 수 있습니다.")
+            return None
+        return self.editing.add_call_node(ref)
+
+    def open_node_palette(self, at=None, global_pos=None):
+        """이름으로 노드를 골라 추가한다. `at` 은 놓을 장면 좌표 (x, y)."""
+        if not self.editing.ready():
+            return None
+        self.palette = SearchPalette(
+            self, self.editing.palette_items(),
+            lambda value: self.editing.add_from_palette(value, at), global_pos,
+            hint=u"추가할 노드 이름  (↑↓ 고르기, Enter 추가, Esc 닫기)")
+        return self.palette
+
+    def open_node_finder(self):
+        if not self.editing.ready():
+            return None
+        self.palette = SearchPalette(
+            self, self.editing.finder_items(), self.editing.reveal_node,
+            hint=u"노드 찾기 - id, 이름, 내용  (Enter 이동, Esc 닫기)")
+        return self.palette
 
     def undo(self):
         if self.document.undo():

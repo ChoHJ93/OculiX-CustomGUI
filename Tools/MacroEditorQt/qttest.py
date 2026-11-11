@@ -39,7 +39,8 @@ import settings as editor_settings  # noqa: E402
 import theme  # noqa: E402
 import theme_qt  # noqa: E402
 import workspace  # noqa: E402
-from graph.items import NodeItem, WireItem  # noqa: E402
+from graph.items import NodeItem, WireItem  # noqa: E402,F401
+from graph.view import MACRO_REF_MIME  # noqa: E402
 
 editor_runlog.LOG_DIR = os.path.join(_tmp, "Runs")
 editor_runlog.LATEST = os.path.join(editor_runlog.LOG_DIR, "latest.log")
@@ -250,7 +251,10 @@ check(u"아직 옮기지 않은 동작은 그렇다고 알린다",
 _known = set(main_window.PENDING)
 check(u"PENDING 표에 없는 이름으로 미루지 않음",
       all(name in _known for name in (
-          u"단계 추가", u"호출 노드 추가", u"새 하위 매크로", u"이미지 지정")))
+          u"새 하위 매크로", u"매크로 이름 변경", u"이미지 지정", u"이미지 삭제")))
+check(u"2단계까지의 동작은 모두 옮겨졌다",
+      not [n for n, p in main_window.PENDING.items() if p <= 2],
+      u"%r" % ([n for n, p in main_window.PENDING.items() if p <= 2],))
 skip(u"아직 옮기지 않은 동작 %d개" % len(main_window.PENDING),
      u"단계별: %s" % u", ".join(
          u"%d단계 %d" % (p, sum(1 for v in main_window.PENDING.values() if v == p))
@@ -290,11 +294,13 @@ check(u"가운데 제목줄", window.view_header.text() == u"노드 그래프 �
 check(u"상태줄 정보",
       u"노드 3개" in window.status_info.text()
       and u"macro.json" in window.status_info.text(), window.status_info.text())
-_visible = window.view.visible_scene_rect()
-check(u"연 직후 노드가 모두 보임",
-      all(_visible.contains(i.body_rect()) for i in scene.node_items()),
-      u"%r" % (_visible,))
-check(u"100%% 를 넘겨 확대하지 않음", window.view.zoom() <= 1.0 + 1e-6,
+_centre = window.view.visible_scene_rect().center()
+_entry_centre = scene.items_by_id["n1"].body_rect().center()
+check(u"연 직후 시작 노드가 가운데 (지난 선택이 없을 때)",
+      abs(_centre.x() - _entry_centre.x()) < 3
+      and abs(_centre.y() - _entry_centre.y()) < 3,
+      u"%r / %r" % (_centre, _entry_centre))
+check(u"연 직후 배율은 100%%", abs(window.view.zoom() - 1.0) < 1e-6,
       u"%.2f" % window.view.zoom())
 check(u"시작 노드로 이동", window.goto_entry_node()
       and scene.selected_ids() == ["n1"])
@@ -309,8 +315,11 @@ check(u"확대율이 상태줄에 반영", (u"%d%%" % int(round(window.view.zoom
 window.view.zoom_by(0.0001)
 check(u"축소 한계", abs(window.view.zoom() - 0.15) < 1e-6,
       u"%.3f" % window.view.zoom())
-check(u"노드 보기 초기화", window.reset_view()
-      and abs(window.view.zoom() - _zoom) < 1e-6)
+_visible = None
+check(u"노드 보기 초기화 - 전체가 보이게", window.reset_view()
+      and all(window.view.visible_scene_rect().contains(i.body_rect())
+              for i in scene.node_items())
+      and window.view.zoom() <= 1.0 + 1e-6, u"%.2f" % window.view.zoom())
 
 
 # ---------------------------------------------------------------------------
@@ -614,6 +623,419 @@ check(u"같은 이름의 폴더가 매크로가 아니면 이유를 알린다",
 check(u"없는 예제", not window.open_example("Nope")
       and u"예제를 찾을 수 없습니다" in window.log.texts()[-1])
 workspace.EXAMPLES_DIR = _examples_real
+
+
+# ---------------------------------------------------------------------------
+section(u"노드 추가 / 삭제")
+
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+_write(macro_file("Edit"), _graph(u"편집 연습", 4))
+window.open_macro_path(macro_file("Edit"))
+editing = window.editing
+graph = lambda: window.document.graph        # noqa: E731
+check(u"열기", document.name == u"편집 연습" and len(graph().nodes) == 4)
+
+_added = window.add_step("wait")
+check(u"툴바에서 단계 추가", _added is not None and _added["type"] == "wait"
+      and _added["id"] == "n5" and graph().node("n5") is _added)
+check(u"추가한 노드가 화면에 생기고 골라짐",
+      "n5" in window.scene.items_by_id and window.picked_ids() == ["n5"]
+      and window.active_id() == "n5")
+check(u"추가하면 수정 표시", document.dirty)
+check(u"트리 전용 필드는 넣지 않음",
+      not any(k in _added for k in ("then", "else", "steps")))
+_spot = window.view.mapToScene(80, 80)
+check(u"보이는 화면의 왼쪽 위 근처에 놓임",
+      abs(_added["ui"]["x"] - _spot.x()) <= 1 and abs(_added["ui"]["y"] - _spot.y()) <= 1,
+      u"%r" % (_added["ui"],))
+_placed = editing.add_node("log", 900, 500)
+check(u"좌표를 주면 그 자리에", _placed["ui"] == {"x": 900, "y": 500})
+document.flush_history()
+window.undo()
+check(u"추가를 되돌림", graph().node(_placed["id"]) is None
+      and _placed["id"] not in window.scene.items_by_id)
+window.redo()
+check(u"다시 실행하면 돌아옴", graph().node(_placed["id"]) is not None)
+
+window.scene.select_ids(["n2", "n3"])
+check(u"고른 노드 삭제", editing.delete_selection()
+      and graph().node("n2") is None and graph().node("n3") is None)
+check(u"지운 노드에 걸린 연결도 사라짐",
+      not [l for l in graph().links
+           if l["from"] in ("n2", "n3") or l["to"] in ("n2", "n3")],
+      u"%r" % (graph().links,))
+check(u"화면에서도 사라짐", "n2" not in window.scene.items_by_id
+      and window.picked_ids() == [])
+document.flush_history()
+window.undo()
+check(u"삭제를 되돌리면 연결까지 돌아옴",
+      graph().node("n2") is not None and graph().target("n1", "next") == "n2"
+      and graph().target("n2", "next") == "n3")
+window.scene.clearSelection()
+window.scene.wire_items[("n1", "next")].setSelected(True)
+check(u"연결선을 골라 삭제", editing.delete_selection()
+      and graph().target("n1", "next") is None and graph().node("n1") is not None)
+check(u"고른 것이 없으면 아무 일도 없음", not editing.delete_selection())
+window.scene.select_ids(["n1"])
+editing.delete_selection()
+check(u"시작 노드를 지우면 다음 노드가 시작이 됨", graph().entry == "n2",
+      u"%r" % (graph().entry,))
+check(u"시작 노드 지정", editing.set_entry("n4") and graph().entry == "n4"
+      and not editing.set_entry("없는노드"))
+window.scene.select_ids(["n3"])
+check(u"사용 해제", editing.toggle_enabled() and graph().node("n3")["enabled"] is False)
+check(u"다시 사용하면 키를 남기지 않음",
+      editing.toggle_enabled("n3") and "enabled" not in graph().node("n3"))
+window.scene.clearSelection()
+check(u"고른 노드가 없으면 알린다", not editing.toggle_enabled()
+      and window.status_text == u"노드를 먼저 고르세요")
+
+
+# ---------------------------------------------------------------------------
+section(u"노드에 이미지 매개변수 표시")
+
+# 이미지를 쓰는 노드인지는 노드 종류가 아니라 image 값이 있는지로 정해진다
+# (schema.image_params).
+_image_type = "click" if "click" in main_window.schema.STEP_TYPES else None
+if _image_type is None:
+    skip(u"이미지 접기", u"image 필드를 가진 노드 종류를 찾지 못함")
+else:
+    shutil.copy(os.path.join(MACROS_TEST, "GraphDemo", "sample.png"),
+                os.path.join(MACROS_TEST, "Edit", "sample.png"))
+    _plain_height = window.scene.items_by_id["n4"].height
+    _img = editing.add_node(_image_type, 60, 400)
+    _img["image"] = "sample.png"
+    window.rebuild_scene()
+    _item = window.scene.items_by_id[_img["id"]]
+    check(u"이미지가 있는 노드에 미리보기",
+          _item.image_count == 1 and len(_item.thumbs) == 1
+          and _item.thumbs[0][1] is not None, u"%s" % _image_type)
+    check(u"접기 줄이 있다", _item.collapse_rect() is not None
+          and window.scene.items_by_id["n4"].collapse_rect() is None)
+    _open_height = _item.height
+    _strip = _item.mapToScene(_item.collapse_rect().center())
+    QTest.mouseClick(window.view.viewport(), Qt.LeftButton, Qt.NoModifier,
+                     window.view.mapFromScene(_strip))
+    _item = window.scene.items_by_id[_img["id"]]
+    check(u"접기 줄을 누르면 접힌다",
+          graph().node(_img["id"])["ui"].get("imagesCollapsed") is True
+          and _item.collapsed and not _item.thumbs and _item.height < _open_height,
+          u"%r -> %r" % (_open_height, _item.height))
+    check(u"접어도 접기 줄은 남는다", _item.collapse_rect() is not None)
+    editing.toggle_images(_img["id"])
+    check(u"펴면 키를 남기지 않음",
+          "imagesCollapsed" not in graph().node(_img["id"])["ui"]
+          and window.scene.items_by_id[_img["id"]].height == _open_height)
+    _img["image"] = "no_such.png"
+    window.rebuild_scene()
+    check(u"파일이 없으면 미리보기 없이 그린다",
+          window.scene.items_by_id[_img["id"]].image_count == 0)
+    editing.delete_nodes([_img["id"]])
+
+
+# ---------------------------------------------------------------------------
+section(u"노드 복사 / 붙여넣기")
+
+window.scene.clearSelection()
+_log_mark = len(window.log.texts())
+check(u"고른 것 없이 복사하면 알린다", editing.copy_selection() == 0
+      and u"먼저 고르세요" in window.log.texts()[-1])
+_write(macro_file("Edit"), _graph(u"편집 연습", 4))
+window.document.macro.dirty = False
+window.open_macro_path(macro_file("Edit"))
+window.scene.select_ids(["n1", "n2", "n3"])
+check(u"노드 3개 복사", editing.copy_selection() == 3
+      and u"노드 3개 복사 (연결 2개)" in window.log.texts()[-1], window.log.texts()[-1])
+check(u"클립보드에는 JSON 글자", "oculix.nodes" in QApplication.clipboard().text())
+_new = editing.paste_clipboard(at=(1000, 600))
+check(u"붙여넣기 - 새 id 발급", _new == ["n5", "n6", "n7"], u"%r" % (_new,))
+check(u"붙여넣은 묶음의 왼쪽 위가 가리킨 자리",
+      graph().node("n5")["ui"] == {"x": 1000, "y": 600}
+      and graph().node("n6")["ui"]["x"] == 1300)
+check(u"묶음 안의 연결은 살리고 밖으로 나가던 연결은 뺀다",
+      graph().target("n5", "next") == "n6" and graph().target("n6", "next") == "n7"
+      and graph().target("n7", "next") is None)
+check(u"붙여넣은 노드가 골라짐", sorted(window.picked_ids()) == ["n5", "n6", "n7"]
+      and window.active_id() == "n5")
+_again = editing.paste_clipboard()
+check(u"자리를 안 주면 원래 자리에서 조금 밀어 놓는다",
+      graph().node(_again[0])["ui"] == {"x": 90, "y": 110},
+      u"%r" % (graph().node(_again[0])["ui"],))
+QApplication.clipboard().setText(u"그냥 글자")
+check(u"우리 것이 아닌 클립보드는 거절", editing.paste_clipboard() == []
+      and u"붙여넣을 노드가 없습니다" in window.log.texts()[-1])
+window.scene.select_ids(["n4"])
+_dup = editing.duplicate_selection()
+check(u"하나 복제", len(_dup) == 1
+      and graph().node(_dup[0])["ui"] == {"x": 990, "y": 110}
+      and graph().node(_dup[0])["label"] == u"노드 4"
+      and window.picked_ids() == _dup)
+window.scene.select_ids(["n1", "n2"])
+_dup = editing.duplicate_selection()
+check(u"여럿 복제 - 사이의 연결까지",
+      len(_dup) == 2 and graph().target(_dup[0], "next") == _dup[1])
+window.scene.clearSelection()
+check(u"고른 것 없이 복제하면 알린다", editing.duplicate_selection() == [])
+
+# 다른 매크로에 붙이면 하위 매크로 참조가 깨진다 - 몰래 고치지 않고 알린다
+window.document.macro.dirty = False
+window.open_macro_path(macro_file("Family"))
+_call = editing.add_call_node("./Helper")
+check(u"하위 매크로 호출 노드", _call is not None and _call["macro"] == "./Helper"
+      and _call["label"] == "Helper" and _call["type"] == "call")
+check(u"가족 안에서는 문제 없음", editing.check_call_targets() == [],
+      u"%r" % (editing.check_call_targets(),))
+window.scene.select_ids([_call["id"]])
+editing.copy_selection()
+window.document.macro.dirty = False
+window.open_macro_path(macro_file("Edit"))
+_pasted = editing.paste_clipboard()
+check(u"다른 매크로에 붙인 하위 매크로 호출은 깨졌다고 알린다",
+      len(_pasted) == 1 and window.log.texts()[-1].startswith(u"주의: 노드 ")
+      and u"찾을 수 없습니다" in window.log.texts()[-1], window.log.texts()[-1])
+_empty_call = editing.add_node("call")
+check(u"대상이 없는 호출 노드",
+      any(u"지정되지 않았습니다" in t
+          for t in editing.check_call_targets(only={_empty_call["id"]})))
+
+
+# ---------------------------------------------------------------------------
+section(u"노드 검색 팔레트와 찾기")
+
+_items = editing.palette_items()
+_titles = [t for t, _e, _v in _items]
+check(u"팔레트에 노드 종류 전부",
+      all(label in _titles for _g, entries in main_window.schema.grouped_types().items()
+          for _t, label in entries))
+check(u"팔레트에 다른 매크로 호출", u"호출: GraphDemo" in _titles
+      and (u"호출: GraphDemo", u"매크로 — 그래프 예시", ("call", "GraphDemo")) in _items)
+check(u"자기 자신은 팔레트에 없음", u"호출: Edit" not in _titles)
+window.document.macro.dirty = False
+window.open_macro_path(macro_file("Family"))
+check(u"팔레트에 하위 매크로",
+      (u"호출: Helper", u"하위 매크로", ("call", "./Helper")) in editing.palette_items())
+_count = len(graph().nodes)
+_node = editing.add_from_palette(("node", "wait"), (500, 500))
+check(u"팔레트에서 고른 노드를 그 자리에",
+      _node["type"] == "wait" and _node["ui"] == {"x": 500, "y": 500})
+_node = editing.add_from_palette(("call", "GraphDemo"))
+check(u"팔레트에서 고른 매크로는 호출 노드로",
+      _node["type"] == "call" and _node["macro"] == "GraphDemo"
+      and len(graph().nodes) == _count + 2)
+
+palette = window.open_node_palette((700, 300))
+app.processEvents()
+check(u"팔레트 창이 열림", palette is not None and palette.isVisible()
+      and len(palette.rows()) == len(editing.palette_items()))
+palette.entry.setText(u"대기")
+check(u"글자를 치면 걸러진다",
+      0 < len(palette.rows()) < len(editing.palette_items())
+      and all(u"대기" in r for r in palette.rows()), u"%r" % (palette.rows()[:3],))
+palette.entry.setText(u"호출 graph")
+check(u"띄어 쓴 낱말은 모두 들어 있어야 한다",
+      [r.strip().split(u"    ")[0] for r in palette.rows()] == [u"호출: GraphDemo"],
+      u"%r" % (palette.rows(),))
+palette.entry.setText(u"없는이름없는이름")
+check(u"맞는 것이 없으면 고를 수 없다", palette.rows() == [] and not palette.confirm())
+palette.entry.setText(u"대기")
+_first_row = palette.shown[0][2]
+QTest.keyClick(palette.entry, Qt.Key_Down)
+QTest.keyClick(palette.entry, Qt.Key_Up)
+_count = len(graph().nodes)
+QTest.keyClick(palette.entry, Qt.Key_Return)
+check(u"Enter 로 고르면 추가하고 닫힌다",
+      len(graph().nodes) == _count + 1 and not palette.isVisible()
+      and graph().nodes[-1]["type"] == _first_row[1]
+      and graph().nodes[-1]["ui"] == {"x": 700, "y": 300},
+      u"%r" % (graph().nodes[-1]["ui"],))
+palette = window.open_node_palette()
+QTest.keyClick(palette.entry, Qt.Key_Escape)
+check(u"Esc 로 닫으면 아무것도 추가하지 않음",
+      not palette.isVisible() and len(graph().nodes) == _count + 1)
+
+_finder = editing.finder_items()
+check(u"찾기 목록은 노드마다 id 와 이름",
+      len(_finder) == len(graph().nodes) and _finder[0][0] == u"n1  노드 1"
+      and _finder[0][2] == "n1", u"%r" % (_finder[0],))
+window.scene.clearSelection()
+check(u"찾은 노드를 고르고 가운데로", editing.reveal_node("n2")
+      and window.picked_ids() == ["n2"])
+_centre = window.view.visible_scene_rect().center()
+_node_centre = window.scene.items_by_id["n2"].body_rect().center()
+check(u"가운데에 옴", abs(_centre.x() - _node_centre.x()) < 3
+      and abs(_centre.y() - _node_centre.y()) < 3)
+check(u"없는 노드", not editing.reveal_node("n999")
+      and u"없는 노드" in window.status_text)
+finder = window.open_node_finder()
+finder.entry.setText(u"n1")
+QTest.keyClick(finder.entry, Qt.Key_Return)
+check(u"찾기 창에서 Enter 로 이동", window.picked_ids() == ["n1"])
+
+
+# ---------------------------------------------------------------------------
+section(u"매크로 호출 (라이브러리)")
+
+check(u"목록에서 고르지 않고 누르면 알린다", window.insert_call_node(None) is None
+      and u"먼저 고르세요" in window.status_text)
+_node = window.insert_call_node("GraphDemo")
+check(u"호출 노드 추가", _node is not None and _node["macro"] == "GraphDemo"
+      and window.status_text == u"호출 노드 추가: GraphDemo")
+answers.asked = []
+answers.yes = False
+check(u"자기 자신을 부르려 하면 묻고, 아니라고 하면 추가하지 않음",
+      window.insert_call_node("Family") is None and answers.kinds() == ["yes_no"])
+answers.yes = True
+check(u"그래도 추가하겠다고 하면 추가", window.insert_call_node("Family") is not None)
+window.save_macro()               # 순환은 저장된 파일들을 따라가며 찾는다
+check(u"순환 호출을 검사가 잡는다",
+      any(u"순환 호출" in t for t in editing.check_call_targets()),
+      u"%r" % (editing.check_call_targets(),))
+
+window.library.refresh()
+window.library.select_ref("GraphDemo")
+_mime = window.library.list.mimeData([window.library.list.currentItem()])
+check(u"라이브러리 항목을 끌면 매크로 참조가 실린다",
+      bytes(_mime.data(MACRO_REF_MIME)).decode("utf-8") == "GraphDemo")
+_count = len(graph().nodes)
+_dropped = editing.drop_call_node("GraphDemo", QPointF(2000, 1000))
+check(u"놓은 자리가 노드 머리의 가운데",
+      _dropped["ui"] == {"x": 2000 - 104, "y": 1000 - 14}
+      and len(graph().nodes) == _count + 1, u"%r" % (_dropped["ui"],))
+check(u"안내 줄에서는 끌 것이 없다",
+      not window.submacros.list.mimeData([]).formats())
+
+
+# ---------------------------------------------------------------------------
+section(u"노드 다중 선택 / 그룹 이동")
+
+window.document.macro.dirty = False
+_write(macro_file("Edit"), _graph(u"편집 연습", 4))
+window.open_macro_path(macro_file("Edit"))
+window.reset_view()
+app.processEvents()
+view = window.view
+
+
+def _at(node_id, dx=60, dy=40):
+    item = window.scene.items_by_id[node_id]
+    return view.mapFromScene(item.mapToScene(QPointF(dx, dy)))
+
+
+check(u"범위 선택은 완전히 들어온 것만", view.rubberBandSelectionMode()
+      == Qt.ContainsItemShape)
+check(u"Tab 을 다음 위젯으로 넘기지 않음", view.focusNextPrevChild(True) is False)
+QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, _at("n2"))
+check(u"노드를 누르면 그 노드만", window.picked_ids() == ["n2"]
+      and window.active_id() == "n2")
+QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.ControlModifier, _at("n3"))
+check(u"Ctrl + 클릭으로 추가", sorted(window.picked_ids()) == ["n2", "n3"]
+      and window.active_id() == "n3")
+check(u"속성 패널은 마지막에 누른 노드",
+      window.properties.topLevelItem(1).text(1) == "n3")
+check(u"여럿 고르면 상태줄에 개수", u"선택 2개" in window.status_info.text())
+QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.AltModifier, _at("n2"))
+check(u"Alt + 클릭으로 제외", window.picked_ids() == ["n3"])
+window.scene.select_ids(["n1", "n2"])
+_before = dict((i, dict(graph().node(i)["ui"])) for i in ("n1", "n2", "n3"))
+_start = _at("n1")
+QTest.mousePress(view.viewport(), Qt.LeftButton, Qt.NoModifier, _start)
+QTest.mouseMove(view.viewport(), _start + QPoint(15, 10))
+QTest.mouseMove(view.viewport(), _start + QPoint(40, 30))
+QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier,
+                   _start + QPoint(40, 30))
+_moved = [(graph().node(i)["ui"]["x"] - _before[i]["x"],
+           graph().node(i)["ui"]["y"] - _before[i]["y"]) for i in ("n1", "n2", "n3")]
+check(u"고른 노드가 함께 움직이고 나머지는 그대로",
+      _moved[0] == _moved[1] and _moved[0][0] > 0 and _moved[2] == (0, 0),
+      u"%r" % (_moved,))
+check(u"옮긴 좌표는 정수로 적힌다",
+      all(isinstance(graph().node(i)["ui"][k], int)
+          for i in ("n1", "n2") for k in ("x", "y")))
+check(u"끈 뒤에도 묶음 선택이 유지됨", sorted(window.picked_ids()) == ["n1", "n2"])
+QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, _at("n1"))
+check(u"묶음 중 하나를 그냥 누르면 그 하나만", window.picked_ids() == ["n1"])
+window.scene.select_ids(["n1", "n2", "n3"])
+view.setFocus()
+QTest.keyClick(view, Qt.Key_Delete)
+check(u"Delete 로 고른 노드 삭제",
+      [n["id"] for n in graph().nodes] == ["n4"], u"%r" % ([n["id"] for n in graph().nodes],))
+document.flush_history()
+window.undo()
+
+_menu = [e[0] if e else None for e in editing.node_menu("n2", (0, 0))]
+window.scene.select_ids(["n2"])
+_menu = [e[0] if e else None for e in editing.node_menu("n2", (0, 0))]
+check(u"노드 우클릭 메뉴 (하나)",
+      _menu == [u"이 노드부터 실행 (Shift+F5)", None, u"시작 노드로 지정",
+                u"사용 안 함으로", u"복제 (Ctrl+D)", None, u"복사 (Ctrl+C)",
+                u"붙여넣기 (Ctrl+V)", None, u"삭제"], u"%r" % (_menu,))
+window.scene.select_ids(["n2", "n3"])
+_menu = [e[0] if e else None for e in editing.node_menu("n2", (0, 0))]
+check(u"노드 우클릭 메뉴 (여럿)",
+      u"이 노드부터 실행 (Shift+F5)" not in _menu
+      and u"선택한 노드 2개 복제 (Ctrl+D)" in _menu
+      and u"선택한 노드 2개 삭제" in _menu, u"%r" % (_menu,))
+_empty = editing.empty_menu((10, 20))
+check(u"빈 곳 우클릭 메뉴",
+      [e[0] if e else None for e in _empty]
+      == [u"노드 검색해서 추가...  (Tab)", u"노드 추가", u"붙여넣기 (Ctrl+V)", None,
+          u"보기 초기화", u"자동 정렬"]
+      and [g for g, _entries in _empty[1][1]]
+      == list(main_window.schema.grouped_types().keys()))
+_count = len(graph().nodes)
+_empty[1][1][0][1][0][1]()
+check(u"빈 곳 메뉴로 추가하면 누른 자리에",
+      len(graph().nodes) == _count + 1 and graph().nodes[-1]["ui"] == {"x": 10, "y": 20})
+
+_call = editing.add_call_node("GraphDemo", 60, 500)
+window.document.macro.dirty = False
+check(u"호출 노드의 우클릭 메뉴에 [호출 대상 열기]",
+      u"호출 대상 열기" in [e[0] for e in editing.node_menu(_call["id"], (0, 0)) if e])
+window.reset_view()
+app.processEvents()
+QTest.mouseDClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, _at(_call["id"]))
+check(u"호출 노드를 더블클릭하면 대상 매크로가 열림", document.name == u"그래프 예시")
+
+
+# ---------------------------------------------------------------------------
+section(u"자동 정렬 / 매크로를 열 때 보는 위치")
+
+_write(macro_file("Layout"), _graph(u"정렬", 3))
+_data = read_json(macro_file("Layout"))
+_data["nodes"].append({"type": "log", "id": "n9", "ui": {"x": 5, "y": 5}})
+_data["lastSelected"] = "n3"
+_write(macro_file("Layout"), _data)
+window.open_macro_path(macro_file("Layout"))
+_centre = window.view.visible_scene_rect().center()
+_last = window.scene.items_by_id["n3"].body_rect().center()
+check(u"지난번에 고른 노드가 가운데에 오고 다시 골라진다",
+      abs(_centre.x() - _last.x()) < 3 and abs(_centre.y() - _last.y()) < 3
+      and window.picked_ids() == ["n3"] and not document.dirty)
+check(u"자동 정렬", editing.auto_layout()
+      and [graph().node(i)["ui"] for i in ("n1", "n2", "n3")]
+      == [{"x": 60, "y": 60}, {"x": 340, "y": 60}, {"x": 620, "y": 60}])
+check(u"이어지지 않은 노드는 아래 줄에",
+      graph().node("n9")["ui"] == {"x": 60, "y": 60 + 3 * 190},
+      u"%r" % (graph().node("n9")["ui"],))
+check(u"정렬 뒤 전체가 보임",
+      all(window.view.visible_scene_rect().contains(i.body_rect())
+          for i in window.scene.node_items()))
+document.flush_history()
+check(u"정렬을 되돌림", window.undo() and graph().node("n9")["ui"] == {"x": 5, "y": 5})
+window.document.macro.dirty = False
+
+answers.file = macro_file("Example")
+window.open_macro()
+check(u"트리 형식에서는 그래프 편집이 안 된다고 알린다",
+      window.add_step("wait") is None and window.status_text == u"노드 모드에서만 됩니다"
+      and window.open_node_palette() is None and window.open_node_finder() is None
+      and not editing.auto_layout())
+answers.asked = []
+check(u"트리 형식에서 호출 노드 추가는 이유를 알린다",
+      window.insert_call_node("GraphDemo") is None and answers.kinds() == ["info"])
 
 
 # ---------------------------------------------------------------------------
