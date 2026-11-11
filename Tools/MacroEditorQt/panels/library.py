@@ -157,8 +157,11 @@ class SubMacroPanel(QWidget):
         self.header.setEnabled(False)   # 흐린 글자
         layout.addWidget(self.header)
         self.list = RefList(self.ref_at)
-        self.list.setToolTip(u"더블클릭: 편집하러 열기\n그래프로 끌어다 놓기: 호출 노드 추가")
+        self.list.setToolTip(u"더블클릭: 편집하러 열기\n그래프로 끌어다 놓기: 호출 노드 추가\n"
+                             u"우클릭: 이름 변경, 복제, 삭제")
         self.list.itemDoubleClicked.connect(lambda _item: self.open_selected())
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._on_context_menu)
         layout.addWidget(self.list)
         self.parent_button = _button(
             u"⬑ 부모 매크로 열기", window.open_parent_macro,
@@ -211,3 +214,36 @@ class SubMacroPanel(QWidget):
         ref = self.selected_ref()
         if ref:
             self.window.open_macro_path(self.window.document.macro_path(ref))
+
+    def context_actions(self, ref):
+        """우클릭 메뉴 항목 [(글, 동작)]. None 은 구분선."""
+        window = self.window
+        return [
+            (u"편집 (열기)", lambda: window.open_macro_path(
+                window.document.macro_path(ref))),
+            (u"호출 노드로 추가", lambda: window.insert_call_node(ref)),
+            None,
+            (u"이름 변경...", lambda: window.rename_macro(ref)),
+            (u"복제", lambda: window.duplicate_macro(ref)),
+            (u"삭제", lambda: window.delete_macro(ref)),
+            None,
+            (u"탐색기에서 열기", lambda: workspace.reveal(
+                window.document.macro_path(ref))),
+        ]
+
+    def _on_context_menu(self, pos):
+        item = self.list.itemAt(pos)
+        if item is None:
+            return
+        self.list.setCurrentItem(item)
+        ref = self.selected_ref()
+        if not ref:
+            return
+        menu = QMenu(self)
+        for entry in self.context_actions(ref):
+            if entry is None:
+                menu.addSeparator()
+            else:
+                menu.addAction(entry[0]).triggered.connect(
+                    lambda _checked=False, run=entry[1]: run())
+        menu.exec(self.list.mapToGlobal(pos))

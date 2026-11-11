@@ -77,6 +77,9 @@ class PropertyPanel(QScrollArea):
         self.window = window
         self.node = None
         self.note = None                # 노드가 없을 때 보일 글. None 이면 그래프 도움말
+        # 0 보다 크면 칸의 변화를 매크로 수정으로 치지 않는다. 대화상자가 이
+        # 패널의 칸을 빌려 초안을 편집하는 동안 올려 둔다.
+        self.quiet = 0
         self.fields = []                # [(target dict, 필드 이름, 위젯)]
         self._commits = []              # [(위젯, 아직 안 넣었나?, 넣기)]
         self._flushing = False
@@ -196,6 +199,8 @@ class PropertyPanel(QScrollArea):
 
     def changed(self):
         """매크로 데이터를 고쳤다. 실행 취소 기록과 노드 그림을 맞춘다."""
+        if self.quiet:
+            return                      # 고친 것은 대화상자의 초안이다
         self.window.node_edited(self.node)
 
     def widget_for(self, name, target=None):

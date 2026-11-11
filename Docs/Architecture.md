@@ -105,6 +105,10 @@ tkinter 편집기를 대체하려고 만드는 중이다. 계획·단계·결정
 | `workspace.py` | 매크로 폴더 위치와 목록. `workspace.MACROS_DIR` 은 부를 때마다 읽는다 (테스트가 바꿔 끼운다) |
 | `graph\items.py`, `graph\view.py` | 노드·연결선 항목 / `GraphScene`(데이터를 직접 고치고 `on_modified` 호출), `GraphView`(이동·확대·연결 끌기, 키·우클릭·끌어다 놓기) |
 | `graph\actions.py` | `GraphActions` (`window.editing`): 추가·삭제·복사/붙여넣기·복제·정렬·찾기·호출 대상 검사·우클릭 메뉴 내용. 고친 뒤 `_commit()` |
+| `macro_files.py` | `MacroFiles`: 매크로 이름 변경·복제·삭제·폴더로 정리·새 하위 매크로. 부르는 곳의 참조(호출 노드, 감시 목록)를 함께 고친다 |
+| `dialogs\macro_settings.py` | 매크로 설정 창: 이름, 실행 설정, `ParamEditor`(매개변수), `ScalingEditor`(해상도 대응). 초안에 편집하고 [확인] 때 넣는다 |
+| `dialogs\watch.py`, `environment.py` | 감시 설정 창 / 환경 점검 창 (`envcheck.run_checks` 결과 표시, Java·JAR 위치 지정) |
+| `scaling_qt.py` | 해상도 대응의 지금 상태(기준 창의 현재 크기)와 검사 경고 |
 | `tree_view.py` | `StepTree`: 트리 형식(`steps`) 매크로의 보기와 단계 조작. 자리는 경로 튜플로 가리킨다. 고친 뒤 `_changed()` |
 | `properties\form.py` | `PropertyPanel`: 스키마 필드 → 입력 위젯 (`build_field`), 아직 안 들어간 입력 반영(`flush`), forEach·호출 인자 편집 |
 | `properties\condition.py`, `values.py` | 조건 편집기(재귀)와 조건 편집 창 / 칸의 글자 ↔ 저장 값 변환 |

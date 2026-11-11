@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDockWidget,
 import envcheck
 import helptext
 import notify
+import paths
 import runlog
 import runner
 import schema
@@ -33,9 +34,14 @@ import settings
 import theme
 
 import coords
+import scaling_qt
 import theme_qt
 import workspace
+from dialogs.environment import EnvironmentDialog
+from dialogs.macro_settings import MacroSettingsDialog
+from dialogs.watch import WatchDialog
 from document import Document
+from macro_files import MacroFiles
 from graph.actions import GraphActions
 from graph.view import GraphScene, GraphView
 from palette import SearchPalette
@@ -54,11 +60,8 @@ BAD_NAME_CHARS = '\\/:*?"<>|'
 
 # 아직 옮기지 않은 동작 {이름: Qt 전환 단계}. Docs\Qt-Migration.md 6절.
 PENDING = {
-    u"매크로 설정": 5, u"감시 설정": 5, u"환경 점검": 5, u"화면 정보": 5,
-    u"좌표계 대조": 5, u"새 하위 매크로": 5, u"매크로 이름 변경": 5,
-    u"매크로 복제": 5, u"매크로 삭제": 5, u"폴더로 정리": 5,
     u"이미지 지정": 6, u"이미지 이름 변경": 6, u"이미지 삭제": 6,
-    u"화면에서 집기": 6, u"키 선택": 6,
+    u"화면에서 집기": 6, u"키 선택": 6, u"좌표계 대조": 6,
     u"실행": 7, u"선택한 노드부터 실행": 7, u"이어서 실행": 7,
     u"일시정지 / 재개": 7, u"중지": 7,
 }
@@ -80,6 +83,8 @@ class MainWindow(QMainWindow):
         self._restored_layout = False
         # 그래프 편집 동작. (QWidget.actions() 와 겹치지 않게 editing 이라 부른다)
         self.editing = GraphActions(self)
+        self.files = MacroFiles(self)   # 이름 변경·복제·삭제 같은 파일 조작
+        self.env_dialog = None          # 열려 있는 환경 점검 창
         self.palette = None             # 열려 있는 검색 팔레트
         # 검사에서 문제가 나온 노드 {id: "err" | "warn"}. 다음 검사나 다른
         # 매크로를 열 때까지 노드에 표식으로 남는다.
@@ -236,16 +241,16 @@ class MainWindow(QMainWindow):
         add(m_run, u"매크로 검사", self.validate_macro, "F7")
 
         m_tools = bar.addMenu(u"도구")
-        add(m_tools, u"매크로 설정...", pending=u"매크로 설정")
-        add(m_tools, u"감시 설정...", pending=u"감시 설정")
+        add(m_tools, u"매크로 설정...", self.edit_settings)
+        add(m_tools, u"감시 설정...", self.edit_watch)
         m_tools.addSeparator()
         add(m_tools, u"그래프로 변환 (트리 형식 → 노드)", self.convert_to_graph)
         add(m_tools, u"노드 자동 정렬", self.editing.auto_layout)
         add(m_tools, u"노드 보기 초기화", self.reset_view)
         m_tools.addSeparator()
-        add(m_tools, u"환경 점검...", pending=u"환경 점검", key=u"도구/환경 점검")
+        add(m_tools, u"환경 점검...", self.show_environment, key=u"도구/환경 점검")
         add(m_tools, u"좌표계 대조 (OculiX와 비교)", pending=u"좌표계 대조")
-        add(m_tools, u"화면 정보", pending=u"화면 정보")
+        add(m_tools, u"화면 정보", self.show_screen_info)
         m_tools.addSeparator()
         add(m_tools, u"실행 로그 폴더 열기", self.open_log_folder)
         self.notify_action = add(m_tools, u"실행이 끝나면 Windows 알림",
@@ -267,7 +272,7 @@ class MainWindow(QMainWindow):
         add(m_help, u"단축키와 조작법", self.show_shortcuts, "F1")
         add(m_help, u"매크로 형식 문서 열기",
             lambda: self.open_document("Macro-Format.md"))
-        add(m_help, u"환경 점검...", pending=u"환경 점검", key=u"도움말/환경 점검")
+        add(m_help, u"환경 점검...", self.show_environment, key=u"도움말/환경 점검")
 
     def menu_titles(self):
         return [action.text() for action in self.menuBar().actions()]
@@ -371,22 +376,23 @@ class MainWindow(QMainWindow):
             % (name, phase if phase else u"?"), "info")
         return False
 
-    # 다른 모듈(패널)이 부르는, 아직 옮기지 않은 동작들
+    # 패널이 부르는 파일 조작. 실제 일은 `macro_files.MacroFiles` 가 한다.
     def new_submacro(self):
-        return self.not_yet(u"새 하위 매크로")
+        return self.files.new_submacro()
 
-    def rename_macro(self, _ref):
-        return self.not_yet(u"매크로 이름 변경")
+    def rename_macro(self, ref):
+        return self.files.rename(ref)
 
-    def duplicate_macro(self, _ref):
-        return self.not_yet(u"매크로 복제")
+    def duplicate_macro(self, ref):
+        return self.files.duplicate(ref)
 
-    def delete_macro(self, _ref):
-        return self.not_yet(u"매크로 삭제")
+    def delete_macro(self, ref):
+        return self.files.delete(ref)
 
-    def foldarize_macro(self, _ref):
-        return self.not_yet(u"폴더로 정리")
+    def foldarize_macro(self, ref):
+        return self.files.foldarize(ref)
 
+    # 다른 모듈(패널)이 부르는, 아직 옮기지 않은 동작들
     def assign_image_to_selected(self, _path):
         return self.not_yet(u"이미지 지정")
 
@@ -424,6 +430,22 @@ class MainWindow(QMainWindow):
         path, _filter = QFileDialog.getOpenFileName(
             self, title, folder, u"매크로 (*.json)")
         return path or None
+
+    def ask_file(self, title, file_filter):
+        """아무 폴더에서나 파일 하나를 고른다. 취소하면 None."""
+        path, _filter = QFileDialog.getOpenFileName(self, title, u"", file_filter)
+        return path or None
+
+    def ask_choice(self, title, label, labels):
+        """목록에서 하나를 고른다. 고른 위치, 취소하면 None."""
+        text, ok = QInputDialog.getItem(self, title, label, labels, 0, False)
+        if not ok or text not in labels:
+            return None
+        return labels.index(text)
+
+    def run_dialog(self, dialog):
+        """값을 고치는 대화상자를 띄우고 기다린다. [확인] 으로 닫혔으면 True."""
+        return dialog.exec() == QDialog.Accepted
 
     def show_error(self, title, text):
         QMessageBox.critical(self, title, text)
@@ -953,8 +975,7 @@ class MainWindow(QMainWindow):
     def validate_macro(self):
         """실행하지 않고 매크로의 문제를 찾는다. 문제가 없으면 True.
 
-        결과는 로그에 적고, 메시지가 가리키는 노드에 표식을 붙인다. 감시 설정과
-        해상도 대응에 대한 검사는 그 대화상자와 함께 5단계에서 옮긴다.
+        결과는 로그에 적고, 메시지가 가리키는 노드에 표식을 붙인다.
         """
         self.properties.flush()
         document = self.document
@@ -965,9 +986,12 @@ class MainWindow(QMainWindow):
         else:
             problems = macro.validate(warnings)
         problems = list(problems) + self.editing.check_call_targets()
-        warnings = list(warnings)
+        handler_errors, handler_warnings = document.check_handler_targets()
+        problems.extend(handler_errors)
+        warnings = list(warnings) + handler_warnings
         warnings.extend(u"이미지 %s (%s): %s" % (name, where, why)
                         for where, name, why in macro.risky_images(self.system_dpi()))
+        warnings.extend(scaling_qt.warnings(macro))
         missing = macro.missing_images()
         self._mark_problem_nodes(problems, warnings)
         for line in warnings:
@@ -1054,6 +1078,91 @@ class MainWindow(QMainWindow):
         self.arrange_default()
         self.log_line(u"레이아웃을 기본값으로 되돌렸습니다.", "info")
         return True
+
+    # ============================================================ 설정 대화상자
+
+    def edit_settings(self):
+        """매크로 설정 (이름, 실행 설정, 매개변수, 해상도 대응). 바꿨으면 True."""
+        self.properties.flush()
+        dialog = MacroSettingsDialog(self)
+        if not self.run_dialog(dialog) or not dialog.changed:
+            return False
+        self._after_settings(u"매크로 설정을 바꿨습니다 - 저장해야 반영됩니다")
+        return True
+
+    def edit_watch(self):
+        """감시 설정 (걸 감시 목록, 이 매크로의 감시 조건). 바꿨으면 True."""
+        self.properties.flush()
+        dialog = WatchDialog(self)
+        try:
+            accepted = self.run_dialog(dialog)
+        finally:
+            dialog.release()
+        if not accepted or not dialog.changed:
+            return False
+        self._after_settings(u"감시 설정을 바꿨습니다 - 저장해야 반영됩니다")
+        return True
+
+    def _after_settings(self, status):
+        self.document.mark_dirty()
+        # 좌표 기준 칸과 매개변수 목록은 설정에 따라 달라진다
+        self.properties.rebuild()
+        self._update_title()
+        self.set_status(status)
+
+    def show_environment(self):
+        """환경 점검 창. 이미 열려 있으면 그 창을 앞으로 가져온다."""
+        dialog = self.env_dialog
+        if dialog is not None and shiboken6.isValid(dialog) and dialog.isVisible():
+            dialog.rebuild()
+            dialog.raise_()
+            return dialog
+        dialog = EnvironmentDialog(self, on_changed=self._on_environment_changed)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        self.env_dialog = dialog
+        dialog.show()
+        return dialog
+
+    def _on_environment_changed(self):
+        """환경 점검 창에서 경로를 바꿨다. 설정 파일의 값을 가져온다.
+
+        창이 설정 파일에 직접 썼으므로, 여기서 가져오지 않으면 편집기를 닫을 때
+        메모리의 옛 설정이 그 값을 덮어쓴다.
+        """
+        stored = settings.load()
+        for key in (paths.JAVA_KEY, paths.JAR_KEY):
+            if stored.get(key):
+                self.config[key] = stored[key]
+            else:
+                self.config.pop(key, None)
+        runner.configure(self.config)
+        self.env_results = envcheck.run_checks(self.config, probe_java=False)
+        text, tag = envcheck.summary(self.env_results)
+        self.log_line(text, tag)
+
+    def screen_info_text(self):
+        from PySide6.QtWidgets import QApplication
+        lines = []
+        for screen in coords.screens_from_qt(QApplication.instance()):
+            lines.append(
+                u"%s  위치 (%d, %d)\n"
+                u"  매크로 좌표 크기 : %d x %d%s\n"
+                u"  실제 해상도      : %d x %d\n"
+                u"  배율             : %d%%"
+                % (u"주 모니터" if screen.primary else u"보조 모니터",
+                   screen.x, screen.y, screen.width, screen.height,
+                   u"   ← 매크로 좌표는 이 기준" if screen.primary else u"",
+                   int(round(screen.width * screen.ratio)),
+                   int(round(screen.height * screen.ratio)),
+                   int(round(screen.ratio * 100))))
+        return (u"%s\n\n"
+                u"매크로는 주 모니터에서만 동작합니다. 편집기에서 찍는 좌표는 "
+                u"OculiX 와 같은 좌표계입니다.\n\n해상도 대응\n%s"
+                % (u"\n\n".join(lines),
+                   scaling_qt.describe(self.document.macro.scaling)))
+
+    def show_screen_info(self):
+        self.show_info(u"화면 정보", self.screen_info_text())
 
     # ============================================================ 도움말 / 환경
 

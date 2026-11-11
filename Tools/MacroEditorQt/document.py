@@ -181,6 +181,45 @@ class Document(QObject):
         except Exception:
             return []
 
+    def watch_candidates(self):
+        """감시로 걸 수 있는 매크로 [(참조, 표시 이름)]. 자기 자신은 뺀다.
+
+        라이브러리 매크로와, 지금 매크로가 가족 안에 있으면 그 가족의 하위
+        매크로 중 감시 조건(watch)을 가진 것만 고른다.
+        """
+        own = os.path.normcase(os.path.abspath(self.macro.path)) \
+            if self.macro.path else None
+        entries = []
+        try:
+            entries.extend(graph_model.list_macros(workspace.MACROS_DIR))
+        except Exception:
+            pass
+        entries.extend(self.sub_macros())
+        found = []
+        for ref, name, path in entries:
+            if own and os.path.normcase(os.path.abspath(path)) == own:
+                continue
+            data = graph_model.read_macro_file(path)
+            if data is not None and graph_model.is_watch_macro(data):
+                found.append((ref, name))
+        return found
+
+    def check_handler_targets(self):
+        """이 매크로가 건 감시 매크로를 실제 파일과 대조한다. (오류, 경고).
+
+        엔진도 실행 전에 같은 검사로 거부하지만, 실행할 때가 아니라 지금 알아야
+        한다. 트리 형식은 Graph.validate 를 거치지 않으므로 선언 검사도 여기서 한다.
+        """
+        warnings = []
+        errors = []
+        if self.mode != "graph":
+            errors.extend(graph_model.validate_handler_decl(self.macro.data,
+                                                            warnings))
+        base = self.macro.folder or workspace.MACROS_DIR
+        found, cautions = graph_model.check_handler_refs(
+            self.macro.data, base, self.macro.path)
+        return errors + found, warnings + cautions
+
     def unknown_step_types(self):
         """편집기가 모르는 단계 종류 (다른 버전에서 만든 매크로)."""
         return sorted({s.get("type") for s in self.macro.all_steps()

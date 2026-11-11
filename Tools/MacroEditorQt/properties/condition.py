@@ -162,12 +162,17 @@ def edit_condition_dialog(window, cond):
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
     dialog.resize(460, 380)
-    accepted = dialog.exec() == QDialog.Accepted
-    if accepted:
-        panel.flush()                   # 칸에 치던 값까지 넣은 뒤에 가져온다
-        picked = dict(holder["cond"])
-        cond.clear()
-        cond.update(picked)
-    # 닫힌 창의 칸이 나중에 flush 될 때 값을 다시 써 넣지 않게 등록을 버린다
-    panel.clear(editor.box)
+    # 이 창에서 고치는 것은 사본이다. 취소했는데 수정으로 기록되면 안 된다.
+    panel.quiet += 1
+    try:
+        accepted = dialog.exec() == QDialog.Accepted
+        if accepted:
+            panel.flush()               # 칸에 치던 값까지 넣은 뒤에 가져온다
+            picked = dict(holder["cond"])
+            cond.clear()
+            cond.update(picked)
+        # 닫힌 창의 칸이 나중에 flush 될 때 값을 다시 써 넣지 않게 등록을 버린다
+        panel.clear(editor.box)
+    finally:
+        panel.quiet -= 1
     return accepted

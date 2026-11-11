@@ -132,10 +132,16 @@ class Answers(object):
         self.yes = True
         self.save = "discard"
         self.file = None
+        self.choice = None              # ask_choice 의 답 (위치)
+        self.any_file = None            # ask_file 의 답
+        self.dialog = None              # run_dialog 대신 부를 함수(dialog) -> bool
         window.ask_text = self._text
         window.ask_yes_no = self._yes_no
         window.ask_save_changes = self._save
         window.ask_open_file = self._file
+        window.ask_choice = self._choice
+        window.ask_file = self._any_file
+        window.run_dialog = self._dialog
         window.show_error = lambda title, text: self.asked.append(("error", title, text))
         window.show_info = lambda title, text: self.asked.append(("info", title, text))
 
@@ -148,7 +154,23 @@ class Answers(object):
 
     def _yes_no(self, title, text):
         self.asked.append(("yes_no", title, text))
+        if isinstance(self.yes, list):
+            return self.yes.pop(0) if self.yes else False
         return self.yes
+
+    def _choice(self, title, label, labels):
+        self.asked.append(("choice", title, list(labels)))
+        return self.choice
+
+    def _any_file(self, title, file_filter):
+        self.asked.append(("any_file", title, file_filter))
+        return self.any_file
+
+    def _dialog(self, dialog):
+        """창을 띄우지 않는다. 정해 둔 함수가 창을 조작하고 결과를 돌려준다."""
+        self.asked.append(("dialog", type(dialog).__name__))
+        self.last_dialog = dialog
+        return bool(self.dialog(dialog)) if self.dialog else False
 
     def _save(self):
         self.asked.append(("save",))
@@ -251,7 +273,7 @@ check(u"아직 옮기지 않은 동작은 그렇다고 알린다",
 _known = set(main_window.PENDING)
 check(u"PENDING 표에 없는 이름으로 미루지 않음",
       all(name in _known for name in (
-          u"새 하위 매크로", u"매크로 이름 변경", u"이미지 지정", u"이미지 삭제")))
+          u"화면에서 집기", u"키 선택", u"이미지 지정", u"이미지 삭제")))
 check(u"2단계까지의 동작은 모두 옮겨졌다",
       not [n for n, p in main_window.PENDING.items() if p <= 2],
       u"%r" % ([n for n, p in main_window.PENDING.items() if p <= 2],))
@@ -1803,6 +1825,631 @@ check(u"저장하면 그래프 형식으로 남음", window.save_macro()
       and len(read_json(macro_file("TreeConvert"))["nodes"]) == 5)
 check(u"4단계까지의 동작은 모두 옮겨졌다",
       not [n for n, p in main_window.PENDING.items() if p <= 4])
+
+
+# ---------------------------------------------------------------------------
+section(u"매크로 설정 대화상자")
+
+import copy  # noqa: E402
+
+import paths as editor_paths  # noqa: E402
+import scaling_qt  # noqa: E402
+from dialogs import watch as watch_dialog  # noqa: E402
+
+
+def with_dialog(action, steps):
+    """대화상자를 띄우는 동작을 돌린다. `steps(dialog)` 가 창을 조작한다."""
+    answers.dialog = steps
+    answers.asked = []
+    try:
+        return action()
+    finally:
+        answers.dialog = None
+
+
+def reopen(*parts):
+    answers.save = "discard"
+    document.macro.dirty = False
+    window.open_macro_path(macro_file(*parts))
+    app.processEvents()
+    return document.macro.data
+
+
+_write(macro_file("SetDemo"), _graph(u"설정 예시", 2))
+_data = reopen("SetDemo")
+_settings_before = copy.deepcopy(_data["settings"])
+
+
+def _edit_basic(dialog):
+    dialog.name.setText(u"바꾼 이름")
+    dialog.entries["defaultTimeout"].setText("7.5")
+    dialog.entries["ocrLanguage"].setCurrentText("kor")
+    dialog.region.setText("1, 2, 300, 400")
+    return dialog.try_accept()
+
+
+check(u"이름·설정을 고치고 확인", with_dialog(window.edit_settings, _edit_basic)
+      and _data["name"] == u"바꾼 이름" and _data["settings"]["defaultTimeout"] == 7.5
+      and _data["settings"]["ocrLanguage"] == "kor"
+      and _data["settings"]["searchRegion"] == [1, 2, 300, 400])
+check(u"수정으로 기록되고 제목이 바뀜", document.dirty
+      and u"바꾼 이름" in window.windowTitle()
+      and u"바꾼 이름" in window.view_header.text(), window.windowTitle())
+document.flush_history()
+check(u"설정 변경을 되돌림", window.undo()
+      and document.macro.data["name"] == u"설정 예시"
+      and document.macro.data["settings"] == _settings_before)
+_data = reopen("SetDemo")
+check(u"고치다가 취소하면 그대로",
+      not with_dialog(window.edit_settings,
+                      lambda d: d.name.setText(u"취소할 이름") and False)
+      and _data["name"] == u"설정 예시" and not document.dirty)
+_before = copy.deepcopy(_data)
+check(u"아무것도 안 바꾸고 확인하면 수정으로 치지 않음",
+      not with_dialog(window.edit_settings, lambda d: d.try_accept())
+      and _data == _before and not document.dirty)
+
+
+def _edit_bad(dialog):
+    dialog.name.setText(u"반쯤 바뀌면 안 됨")
+    dialog.entries["defaultSimilarity"].setText("abc")
+    return dialog.try_accept()
+
+
+check(u"틀린 값은 이유를 알리고 매크로를 그대로 둠",
+      not with_dialog(window.edit_settings, _edit_bad)
+      and ("error", u"입력 오류") in [e[:2] for e in answers.asked]
+      and u"기본 정확도" in [e for e in answers.asked if e[0] == "error"][0][2]
+      and _data == _before)
+check(u"틀린 영역도 거절",
+      not with_dialog(window.edit_settings,
+                      lambda d: d.region.setText("1,2,3") or d.try_accept())
+      and _data == _before)
+check(u"칸을 비우면 그 설정을 지움",
+      with_dialog(window.edit_settings,
+                  lambda d: d.entries["screen"].setText("") or d.try_accept())
+      and "screen" not in _data["settings"] and "stepDelay" in _data["settings"])
+_pending = len(window.log.texts())
+with_dialog(window.edit_settings,
+            lambda d: d.scaling.register() and False)
+check(u"화면에서 집는 버튼은 아직 없다고 알림 (6단계)",
+      len(window.log.texts()) == _pending + 1 and u"6단계" in window.log.texts()[-1])
+
+
+# ---------------------------------------------------------------------------
+section(u"매크로 매개변수 편집")
+
+_data = reopen("SetDemo")
+
+
+def _add_param(dialog):
+    row = dialog.params.add()
+    ok = row["name"].text() == "param1"
+    row["name"].setText("count")
+    row["type"].setCurrentIndex(dialog.params.type_keys.index("int"))
+    row["default"].setText("5")
+    row = dialog.params.add()
+    row["name"].setText("who")
+    return ok and dialog.try_accept()
+
+
+check(u"매개변수를 선언", with_dialog(window.edit_settings, _add_param)
+      and _data.get("params") == [{"name": "count", "type": "int", "default": 5},
+                                  {"name": "who", "type": "string"}],
+      u"%r" % (_data.get("params"),))
+check(u"선언한 이름을 속성 패널이 안다",
+      list(graph_model.param_names(_data)) == ["count", "who"])
+_params_before = copy.deepcopy(_data["params"])
+
+
+def _dup_param(dialog):
+    dialog.params.rows[1]["name"].setText("count")
+    return dialog.try_accept()
+
+
+check(u"같은 이름 둘은 거절",
+      not with_dialog(window.edit_settings, _dup_param)
+      and ("error", u"매개변수") in [e[:2] for e in answers.asked]
+      and _data["params"] == _params_before)
+check(u"타입에 안 맞는 기본값은 거절",
+      not with_dialog(window.edit_settings,
+                      lambda d: d.params.rows[0]["default"].setText("abc")
+                      or d.try_accept())
+      and _data["params"] == _params_before)
+check(u"기본값을 비우면 필수가 됨",
+      with_dialog(window.edit_settings,
+                  lambda d: d.params.rows[0]["default"].setText("")
+                  or d.try_accept())
+      and "default" not in _data["params"][0])
+_data["params"][1]["note"] = u"편집기가 모르는 항목"
+check(u"모르는 항목은 지우지 않음",
+      with_dialog(window.edit_settings,
+                  lambda d: d.params.rows[1]["name"].setText("name") or d.try_accept())
+      and _data["params"][1] == {"name": "name", "type": "string",
+                                 "note": u"편집기가 모르는 항목"})
+
+
+def _drop_params(dialog):
+    dialog.params.remove(0)
+    dialog.params.remove(0)
+    return len(dialog.params.rows) == 0 and dialog.try_accept()
+
+
+check(u"모두 지우면 선언이 사라짐", with_dialog(window.edit_settings, _drop_params)
+      and "params" not in _data)
+
+
+# ---------------------------------------------------------------------------
+section(u"해상도 대응 설정")
+
+_spec = {"window": {"class": "QtTestNoSuchClass", "title": u"없는 창 qttest"},
+         "client": [1, 30, 1364, 1072], "screen": [2048, 1152]}
+_scaled = _graph(u"배율 예시", 2)
+_scaled["settings"]["scaling"] = copy.deepcopy(_spec)
+_write(macro_file("ScaleDemo"), _scaled)
+_data = reopen("ScaleDemo")
+check(u"설정을 읽음", document.macro.scaling == _spec)
+check(u"기준 창이 없으면 그렇다고 알림",
+      u"없는 창 qttest" in scaling_qt.describe(_spec)
+      and u"찾을 수 없습니다" in scaling_qt.describe(_spec))
+check(u"꺼져 있으면 꺼짐", scaling_qt.describe(None).startswith(u"꺼짐"))
+check(u"건드리지 않으면 기준이 그대로",
+      not with_dialog(window.edit_settings, lambda d: d.try_accept())
+      and _data["settings"]["scaling"] == _spec and not document.dirty)
+check(u"좌표 기준을 화면으로",
+      with_dialog(window.edit_settings,
+                  lambda d: d.scaling.space.setCurrentIndex(1) or d.try_accept())
+      and _data.get("space") == graph_model.SPACE_SCREEN
+      and _data["settings"]["scaling"] == _spec)
+check(u"좌표 기준을 게임 창으로 되돌리면 항목을 지움",
+      with_dialog(window.edit_settings,
+                  lambda d: d.scaling.space.setCurrentIndex(0) or d.try_accept())
+      and "space" not in _data)
+_real_client = scaling_qt.client_now
+scaling_qt.client_now = lambda _window: [10, 40, 1364, 1072]
+check(u"창이 기준과 같은 크기면 그렇다고 보임",
+      u"창 위치만" in scaling_qt.describe(_spec)
+      or u"같은 크기" in scaling_qt.describe(_spec), scaling_qt.describe(_spec))
+check(u"비율이 같으면 검사 경고 없음", scaling_qt.warnings(document.macro) == [])
+scaling_qt.client_now = lambda _window: [0, 0, 1920, 1080]
+_mark = len(window.log.texts())
+window.validate_macro()
+check(u"가로세로비가 다르면 검사가 경고",
+      any(u"가로세로비" in t for t in window.log.texts()[_mark:]))
+scaling_qt.client_now = _real_client
+
+
+def _clear_scaling(dialog):
+    shown = u"없는 창 qttest" in dialog.scaling.state.text()
+    dialog.scaling.clear_button.click()
+    return shown and dialog.scaling.state.text().startswith(u"꺼짐") \
+        and dialog.try_accept()
+
+
+check(u"해제하면 설정에서 빠짐", with_dialog(window.edit_settings, _clear_scaling)
+      and "scaling" not in _data["settings"] and document.macro.scaling is None)
+check(u"대화상자가 받은 기준을 넣음 (6단계의 창 찍기가 쓸 길)",
+      with_dialog(window.edit_settings,
+                  lambda d: d.scaling.set_spec(copy.deepcopy(_spec)) or d.try_accept())
+      and document.macro.scaling == _spec)
+
+reopen("Family", "Helper")
+
+
+def _sub_state(dialog):
+    seen.append((dialog.editing_sub,
+                 dialog.scaling.register_button.isEnabled(),
+                 dialog.scaling.clear_button.isEnabled()))
+    dialog.scaling.set_spec(None)
+    dialog.name.setText(u"도우미 2")
+    return dialog.try_accept()
+
+
+seen = []
+_sub_settings = copy.deepcopy(document.macro.data.get("settings"))
+check(u"하위 매크로는 해상도 대응을 못 고침 (부모 것을 씀)",
+      with_dialog(window.edit_settings, _sub_state) and seen == [(True, False, False)]
+      and document.macro.data.get("settings") == _sub_settings
+      and document.macro.data["name"] == u"도우미 2", u"%r" % (seen,))
+
+
+# ---------------------------------------------------------------------------
+section(u"감시 설정")
+
+
+def _watcher(name):
+    data = _graph(name, 1)
+    data["watch"] = {"type": "imageExists", "image": "popup.png"}
+    return data
+
+
+_write(macro_file("WatchA"), _watcher(u"팝업 닫기"))
+_write(macro_file("WatchB"), _watcher(u"오류 창 닫기"))
+_write(macro_file("WatchHost"), _graph(u"감시를 거는 쪽", 2))
+_data = reopen("WatchHost")
+panel = window.properties
+check(u"감시 조건이 있는 매크로만 후보",
+      sorted(r for r, _n in document.watch_candidates()) == ["WatchA", "WatchB"],
+      u"%r" % (document.watch_candidates(),))
+
+
+def _add_watch(dialog):
+    answers.choice = 1
+    return dialog.add() and dialog.refs == ["WatchB"] and dialog.try_accept()
+
+
+check(u"감시를 추가", with_dialog(window.edit_watch, _add_watch)
+      and _data.get("handlers") == ["WatchB"] and document.dirty)
+check(u"고를 때 후보 목록을 보임",
+      [e[2] for e in answers.asked if e[0] == "choice"]
+      == [[workspace.ref_label("WatchA", u"팝업 닫기"),
+           workspace.ref_label("WatchB", u"오류 창 닫기")]])
+
+
+def _reorder(dialog):
+    answers.choice = 0
+    ok = dialog.add() and dialog.refs == ["WatchB", "WatchA"]
+    dialog.list.setCurrentRow(1)
+    ok = ok and dialog.move(-1) and dialog.refs == ["WatchA", "WatchB"]
+    ok = ok and dialog.list.currentRow() == 0 and not dialog.move(-1)
+    ok = ok and not dialog.add() and answers.asked[-1][0] == "info"
+    return ok and dialog.try_accept()
+
+
+check(u"순서를 바꾸고, 더 걸 것이 없으면 알림",
+      with_dialog(window.edit_watch, _reorder)
+      and _data["handlers"] == ["WatchA", "WatchB"])
+check(u"고르다 취소하면 그대로",
+      not with_dialog(window.edit_watch, lambda d: d.remove() and False)
+      and _data["handlers"] == ["WatchA", "WatchB"])
+
+
+def _interval(text):
+    def steps(dialog):
+        dialog.interval.setText(text)
+        return dialog.try_accept()
+    return steps
+
+
+check(u"확인 간격", with_dialog(window.edit_watch, _interval("0.5"))
+      and _data["settings"]["handlerInterval"] == 0.5)
+check(u"음수 간격은 거절", not with_dialog(window.edit_watch, _interval("-1"))
+      and answers.asked[-1][0] == "error"
+      and _data["settings"]["handlerInterval"] == 0.5)
+check(u"간격을 비우면 기본값으로", with_dialog(window.edit_watch, _interval(""))
+      and "handlerInterval" not in _data["settings"])
+window.save_macro()
+check(u"걸어 둔 감시가 정상이면 검사 통과", window.validate_macro())
+_data["handlers"] = ["WatchA", "GoneWatch"]
+
+
+def _missing(dialog):
+    seen.append(dialog.labels())
+    dialog.list.setCurrentRow(1)
+    return dialog.remove() and dialog.try_accept()
+
+
+seen = []
+_mark = len(window.log.texts())
+check(u"없는 감시 매크로를 검사가 잡음", not window.validate_macro()
+      and any(u"GoneWatch" in t for t in window.log.texts()[_mark:]))
+check(u"없는 감시는 목록에 표시하고 뺄 수 있음",
+      with_dialog(window.edit_watch, _missing)
+      and seen[0][1].endswith(watch_dialog.MISSING_MARK)
+      and _data["handlers"] == ["WatchA"], u"%r" % (seen,))
+
+_commits = len(panel._commits)
+document.macro.dirty = False
+
+
+def _enable_then_cancel(dialog):
+    dialog.enabled.click()
+    field = panel.widget_for("image", dialog.watch)
+    field.setText("typed.png")
+    field.editingFinished.emit()
+    seen.append((dialog.watch is not None, dialog.editor is not None,
+                 dialog.watch.get("image")))
+    return False
+
+
+seen = []
+check(u"감시 매크로로 켜면 조건 칸이 나옴",
+      not with_dialog(window.edit_watch, _enable_then_cancel)
+      and seen == [(True, True, "typed.png")], u"%r" % (seen,))
+check(u"취소하면 조건도, 수정 표시도 남지 않음",
+      "watch" not in _data and not document.dirty)
+check(u"빌려 쓴 속성 패널을 돌려놓음",
+      panel.quiet == 0 and len(panel._commits) == _commits)
+
+
+def _enable(dialog):
+    dialog.set_watch_enabled(True)
+    panel.widget_for("image", dialog.watch).setText("close_button.png")
+    return dialog.try_accept()          # Enter 를 치지 않은 채 확인
+
+
+check(u"감시 조건을 정함 (치던 값까지 들어감)",
+      with_dialog(window.edit_watch, _enable)
+      and _data.get("watch", {}).get("image") == "close_button.png"
+      and graph_model.is_watch_macro(_data) and document.dirty
+      and panel.quiet == 0)
+
+
+def _change_type(dialog):
+    dialog.editor.set_type("colorMatches")
+    return dialog.watch.get("type") == "colorMatches" and dialog.try_accept()
+
+
+check(u"조건 종류를 바꿈", with_dialog(window.edit_watch, _change_type)
+      and _data["watch"]["type"] == "colorMatches")
+check(u"끄면 감시 조건이 사라짐",
+      with_dialog(window.edit_watch,
+                  lambda d: d.set_watch_enabled(False) or d.try_accept())
+      and "watch" not in _data)
+reopen("WatchA")
+check(u"자기 자신은 후보에서 빠짐",
+      [r for r, _n in document.watch_candidates()] == ["WatchB"])
+reopen("Family", "Helper")
+seen = []
+with_dialog(window.edit_watch,
+            lambda d: seen.append((d.editing_sub, d.interval.isEnabled())) or False)
+check(u"하위 매크로는 간격을 못 고침", seen == [(True, False)])
+
+
+# ---------------------------------------------------------------------------
+section(u"환경 점검 창, 화면 정보")
+
+reopen("GraphDemo")
+_env = window.show_environment()
+app.processEvents()
+check(u"점검 항목을 모두 보임",
+      set(_env.statuses()) >= {"python", "java", "jar", "project", "macros",
+                               "screensaver", "admin"}, u"%r" % (_env.statuses(),))
+check(u"다시 누르면 같은 창", window.show_environment() is _env)
+_fake_jar = os.path.join(_tmp, "oculixide-0.0.0-test.jar")
+with open(_fake_jar, "wb") as _handle:
+    _handle.write(b"")
+_jar_before = window.config.get(editor_paths.JAR_KEY)
+answers.any_file = None
+check(u"찾아보기를 취소하면 그대로", not _env.choose("jar")
+      and window.config.get(editor_paths.JAR_KEY) == _jar_before)
+answers.any_file = _fake_jar
+_mark = len(window.log.texts())
+check(u"OculiX 위치를 고르면 설정에 기억",
+      _env.choose("jar")
+      and window.config.get(editor_paths.JAR_KEY) == os.path.normpath(_fake_jar)
+      and editor_settings.load().get(editor_paths.JAR_KEY)
+      == os.path.normpath(_fake_jar))
+check(u"고른 뒤 다시 점검하고 로그에 알림",
+      any(os.path.normpath(_fake_jar) in r["detail"] for r in _env.results
+          if r["key"] == "jar")
+      and len(window.log.texts()) > _mark)
+editor_paths.remember(jar_path=_jar_before or "")
+window._on_environment_changed()
+check(u"설정을 지우면 원래대로",
+      window.config.get(editor_paths.JAR_KEY) == _jar_before)
+_env.close()
+app.processEvents()
+_info = window.screen_info_text()
+answers.asked = []
+window.show_screen_info()
+check(u"화면 정보", u"주 모니터" in _info and u"매크로 좌표" in _info
+      and u"해상도 대응" in _info and answers.kinds() == ["info"], _info)
+
+
+# ---------------------------------------------------------------------------
+section(u"매크로 이름 변경")
+
+files = window.files
+
+
+def _caller(name, target):
+    data = _graph(name, 2)
+    data["nodes"].append({"type": "call", "macro": target, "id": "n9",
+                          "ui": {"x": 60, "y": 300}})
+    data["handlers"] = [target]
+    return data
+
+
+def call_target(*parts):
+    data = read_json(macro_file(*parts))
+    return ([n["macro"] for n in data["nodes"] if n["type"] == "call"],
+            data.get("handlers"))
+
+
+_write(macro_file("Callee"), _graph(u"불리는 쪽", 1))
+_write(macro_file("CallerA"), _caller(u"부르는 쪽", "Callee"))
+reopen("GraphDemo")
+window.library.refresh()
+check(u"부르는 곳을 찾음 (호출 노드와 감시 목록)",
+      sorted(slot for _r, slot, _p in files.callers("Callee"))
+      == sorted(["n9", u"감시목록[0]"]), u"%r" % (files.callers("Callee"),))
+answers.yes = True
+answers.text = u"Call/ee"
+answers.asked = []
+check(u"쓸 수 없는 문자는 거절", not window.rename_macro("Callee")
+      and "error" in answers.kinds() and os.path.isfile(macro_file("Callee")))
+answers.text = u"CallerA"
+check(u"이미 있는 이름은 거절", not window.rename_macro("Callee")
+      and os.path.isfile(macro_file("Callee")))
+answers.text = u"Callee"
+check(u"같은 이름이면 아무 일도 없음", not window.rename_macro("Callee"))
+answers.text = None
+check(u"취소", not window.rename_macro("Callee"))
+answers.text = u"Callee2"
+answers.yes = False
+answers.asked = []
+check(u"바꾸기 전에 부르는 곳 수를 알리고 묻는다",
+      not window.rename_macro("Callee") and os.path.isfile(macro_file("Callee"))
+      and u"2군데" in [e for e in answers.asked if e[0] == "yes_no"][0][2])
+answers.yes = True
+check(u"이름을 바꾸면 폴더가 바뀜", window.rename_macro("Callee")
+      and os.path.isfile(macro_file("Callee2"))
+      and not os.path.exists(os.path.dirname(macro_file("Callee"))))
+check(u"부르는 곳의 참조도 고침",
+      call_target("CallerA") == (["Callee2"], ["Callee2"]),
+      u"%r" % (call_target("CallerA"),))
+check(u"목록 패널이 새 이름을 보임",
+      any(u"Callee2" in t for t in window.library.labels())
+      and u"참조 2곳" in window.log.texts()[-1], window.log.texts()[-1])
+
+reopen("Callee2")
+answers.text = u"Callee3"
+check(u"편집 중인 매크로의 이름을 바꾸면 새 자리에서 다시 연다",
+      window.rename_macro("Callee2") and document.path == macro_file("Callee3")
+      and not document.dirty and document.name == u"불리는 쪽", u"%s" % document.path)
+
+reopen("CallerA")
+document.graph.node("n1")["message"] = u"저장 안 한 수정"
+document.mark_dirty()
+answers.save = "save"
+answers.text = u"Callee4"
+answers.asked = []
+check(u"열린 매크로가 부르는 쪽이면 먼저 저장할지 묻는다",
+      window.rename_macro("Callee3") and "save" in answers.kinds())
+check(u"저장한 수정과 고친 참조가 둘 다 남는다",
+      call_target("CallerA") == (["Callee4"], ["Callee4"])
+      and read_json(macro_file("CallerA"))["nodes"][0]["message"] == u"저장 안 한 수정"
+      and document.graph.node("n9")["macro"] == "Callee4" and not document.dirty)
+document.mark_dirty()
+answers.save = "cancel"
+answers.text = u"Callee5"
+check(u"저장 여부에서 취소하면 이름도 그대로",
+      not window.rename_macro("Callee4") and os.path.isfile(macro_file("Callee4")))
+answers.save = "discard"
+
+_write(macro_file("Clan"), _caller(u"부모", "./Kid"))
+_write(macro_file("Clan", "Kid"), _caller(u"아이", "Clan"))
+reopen("Clan", "Kid")
+answers.text = u"Clan2"
+check(u"하위 매크로를 편집하는 중에 부모 이름을 바꿈",
+      window.rename_macro("Clan")
+      and document.path == macro_file("Clan2", "Kid"), u"%s" % document.path)
+check(u"함께 옮겨진 하위 매크로 안의 참조도 고침",
+      call_target("Clan2", "Kid") == (["Clan2"], ["Clan2"])
+      and document.graph.node("n9")["macro"] == "Clan2",
+      u"%r" % (call_target("Clan2", "Kid"),))
+reopen("Clan2")
+check(u"하위 매크로 패널의 우클릭 메뉴",
+      [e[0] if e else None for e in window.submacros.context_actions("./Kid")]
+      == [u"편집 (열기)", u"호출 노드로 추가", None, u"이름 변경...", u"복제",
+          u"삭제", None, u"탐색기에서 열기"])
+answers.text = u"Child"
+check(u"하위 매크로 이름 변경", window.rename_macro("./Kid")
+      and os.path.isfile(macro_file("Clan2", "Child"))
+      and call_target("Clan2") == (["./Child"], ["./Child"])
+      and document.graph.node("n9")["macro"] == "./Child"
+      and any(u"Child" in t for t in window.submacros.labels()),
+      u"%r" % (call_target("Clan2"),))
+
+
+# ---------------------------------------------------------------------------
+section(u"매크로 복제, 삭제, 폴더로 정리, 새 하위 매크로")
+
+reopen("GraphDemo")
+check(u"폴더형 복제 (이미지까지)",
+      window.duplicate_macro("Clan2") == os.path.dirname(macro_file("Clan2_2"))
+      and os.path.isfile(macro_file("Clan2_2", "Child")))
+check(u"한 번 더 복제하면 번호가 올라감",
+      window.duplicate_macro("Clan2") == os.path.dirname(macro_file("Clan2_3")))
+check(u"파일 하나짜리 복제",
+      os.path.basename(window.duplicate_macro("Loose.json") or "") == "Loose_2.json"
+      and os.path.isfile(os.path.join(MACROS_TEST, "Loose_2.json"))
+      and os.path.isfile(os.path.join(MACROS_TEST, "Loose.json")))
+check(u"원본은 그대로", os.path.isfile(macro_file("Clan2", "Child")))
+
+answers.yes = False
+answers.asked = []
+check(u"삭제 전에 무엇이 딸려 가는지 알리고 묻는다",
+      not window.delete_macro("Clan2_2") and os.path.isfile(macro_file("Clan2_2"))
+      and u"하위 매크로 1개" in answers.asked[-1][2]
+      and u"되돌릴 수 없습니다" in answers.asked[-1][2], answers.asked[-1][2])
+answers.asked = []
+window.delete_macro("Callee4")
+check(u"부르는 곳이 있으면 그것도 알림",
+      u"2군데" in answers.asked[-1][2] and os.path.isfile(macro_file("Callee4")))
+answers.yes = True
+check(u"승낙하면 폴더째 삭제", window.delete_macro("Clan2_2")
+      and not os.path.exists(os.path.dirname(macro_file("Clan2_2")))
+      and window.delete_macro("Clan2_3"))
+check(u"파일 하나짜리 삭제", window.delete_macro("Loose_2.json")
+      and not os.path.exists(os.path.join(MACROS_TEST, "Loose_2.json"))
+      and os.path.isfile(os.path.join(MACROS_TEST, "Loose.json")))
+reopen("Clan2", "Child")
+answers.asked = []
+check(u"편집 중인 매크로와 그 부모는 지우지 않음",
+      not window.delete_macro("Clan2") and answers.kinds() == ["info"]
+      and not window.delete_macro("./Child") and os.path.isfile(macro_file("Clan2")))
+reopen("Clan2")
+check(u"하위 매크로 삭제", window.delete_macro("./Child")
+      and not os.path.exists(os.path.dirname(macro_file("Clan2", "Child")))
+      and window.submacros.refs == [])
+
+_write(os.path.join(MACROS_TEST, "Solo.json"), _graph(u"혼자", 1))
+_write(macro_file("SoloUser"), _caller(u"혼자를 부름", "Solo.json"))
+reopen("GraphDemo")
+window.library.refresh()
+check(u"루트에 놓인 매크로에만 [폴더로 정리] 가 뜸",
+      u"폴더로 정리 (권장)" in [e[0] for e in window.library.context_actions("Solo.json")
+                             if e]
+      and u"폴더로 정리 (권장)" not in [e[0] for e in
+                                   window.library.context_actions("GraphDemo") if e])
+os.makedirs(os.path.join(MACROS_TEST, "Solo"))
+answers.asked = []
+check(u"같은 이름의 폴더가 있으면 이유를 알림",
+      not window.foldarize_macro("Solo.json") and answers.kinds() == ["error"])
+os.rmdir(os.path.join(MACROS_TEST, "Solo"))
+answers.save = "discard"
+window.open_macro_path(os.path.join(MACROS_TEST, "Solo.json"))
+check(u"폴더로 정리: 자기 폴더로 옮기고 다시 연다",
+      window.foldarize_macro("Solo.json") and os.path.isfile(macro_file("Solo"))
+      and not os.path.exists(os.path.join(MACROS_TEST, "Solo.json"))
+      and document.path == macro_file("Solo"), u"%s" % document.path)
+check(u"정리한 매크로를 부르던 참조도 고침",
+      call_target("SoloUser") == (["Solo"], ["Solo"]),
+      u"%r" % (call_target("SoloUser"),))
+check(u"폴더형에는 하지 않음", not window.foldarize_macro("Solo"))
+
+answers.text = [u"빈 것"]
+window.new_macro()
+answers.asked = []
+check(u"저장 전에는 하위 매크로를 못 만들고 이유를 알림",
+      window.new_submacro() is None and answers.kinds() == ["info"])
+window.open_macro_path(os.path.join(MACROS_TEST, "Loose.json"))
+answers.asked = []
+check(u"파일 하나짜리에서도 이유를 알림",
+      window.new_submacro() is None and answers.kinds() == ["info"]
+      and u"폴더로 정리" in answers.asked[0][2])
+reopen("Solo")
+answers.text = u"Bad:Name"
+answers.asked = []
+check(u"쓸 수 없는 이름", window.new_submacro() is None and "error" in answers.kinds())
+answers.text = u"Part"
+answers.yes = False
+_made = window.new_submacro()
+check(u"새 하위 매크로를 만듦", _made == macro_file("Solo", "Part")
+      and os.path.isfile(_made) and document.path == macro_file("Solo"))
+check(u"하위 매크로는 자기 설정 없이 만들어짐 (부모 것을 상속)",
+      "settings" not in read_json(_made) and read_json(_made)["name"] == u"Part"
+      and read_json(_made)["nodes"] == [])
+check(u"하위 매크로 패널에 보임",
+      [r for r, _n, _p in window.submacros.refs] == ["./Part"])
+answers.asked = []
+check(u"같은 이름은 거절", window.new_submacro() is None and "error" in answers.kinds())
+answers.text = u"Part2"
+answers.yes = True
+check(u"만든 뒤 바로 열기", window.new_submacro() == macro_file("Solo", "Part2")
+      and document.path == macro_file("Solo", "Part2")
+      and window.submacros.parent_button.isEnabled())
+check(u"5단계까지의 동작은 모두 옮겨졌다",
+      not [n for n, p in main_window.PENDING.items() if p <= 5],
+      u"%r" % ([n for n, p in main_window.PENDING.items() if p <= 5],))
+reopen("GraphDemo")
+for _name in ("Solo", "SoloUser", "Clan2", "Callee4", "CallerA", "WatchA", "WatchB",
+              "WatchHost", "ScaleDemo", "SetDemo"):
+    shutil.rmtree(os.path.join(MACROS_TEST, _name), ignore_errors=True)
+window.library.refresh()
+window.project.refresh()
 
 
 # ---------------------------------------------------------------------------
