@@ -50,6 +50,8 @@ class GraphScene(QGraphicsScene):
         self.on_link_changed = None     # (출발 id, 핀, 도착 id 또는 None) - 로그용
         # 활성 노드: 속성 패널에 보이는 하나. 여럿을 골랐을 때 마지막에 누른 것.
         self.active_id = None
+        # 검사에서 문제가 나온 노드 {id: "err" | "warn"}. 창이 채운다.
+        self.problems = {}
         self.items_by_id = {}
         self.wire_items = {}            # (from, pin) -> WireItem
         self.setItemIndexMethod(QGraphicsScene.BspTreeIndex)
@@ -356,6 +358,8 @@ class GraphView(QGraphicsView):
         if node is not None:
             if node.node.get("type") == "call":
                 self.host.open_macro_ref(node.node.get("macro"))
+            else:
+                self.host.focus_properties()
             return
         if self.items(pos):
             return                      # 연결선 위 - 빈 곳이 아니다

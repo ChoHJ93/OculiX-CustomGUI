@@ -32,6 +32,7 @@ PAD = 8
 CORNER = 7
 PIN_SIZE = 5
 PIN_HIT = 11
+BADGE_R = 8                     # 검사 표식의 반지름
 
 GROUP_COLORS = {
     u"기본": ("#3d3d47", "#4a4a57"),
@@ -173,7 +174,9 @@ class NodeItem(QGraphicsItem):
         return QRectF(2, top, NODE_W - 4, COLLAPSE_H)
 
     def boundingRect(self):
-        return QRectF(-PIN_HIT, -4, NODE_W + PIN_HIT * 2, self.height + 8)
+        # 위쪽 여유는 왼쪽 위 모서리에 걸치는 검사 표식 자리다
+        return QRectF(-PIN_HIT, -BADGE_R - 2, NODE_W + PIN_HIT * 2,
+                      self.height + BADGE_R + 6)
 
     def shape(self):
         path = QPainterPath()
@@ -290,6 +293,17 @@ class NodeItem(QGraphicsItem):
                 Qt.AlignVCenter | Qt.AlignLeft,
                 Fonts.small_fm.elidedText(self.detail, Qt.ElideRight,
                                           NODE_W - 20))
+
+        # 검사에서 걸린 노드. 왼쪽 위 모서리에 걸쳐 그려서 축소해도 눈에 띈다.
+        level = self.model.problems.get(node_id)
+        if level:
+            painter.setPen(QPen(QColor(NODE_BORDER), 1))
+            painter.setBrush(QColor(theme.ERR if level == "err" else theme.WARN))
+            painter.drawEllipse(QPointF(0, 0), BADGE_R, BADGE_R)
+            painter.setFont(Fonts.badge)
+            painter.setPen(QColor("#1a1a1f"))
+            painter.drawText(QRectF(-BADGE_R, -BADGE_R, BADGE_R * 2, BADGE_R * 2),
+                             Qt.AlignCenter, u"!")
 
     def _paint_text(self, painter, node, node_id, ntype, in_type, disabled):
         graph = self.model.graph

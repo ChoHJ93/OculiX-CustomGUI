@@ -40,6 +40,8 @@ from document import Document
 from graph.actions import GraphActions
 from graph.view import GraphScene, GraphView
 from palette import SearchPalette
+from properties.condition import edit_condition_dialog
+from properties.form import PropertyPanel
 from panels.library import LibraryPanel, SubMacroPanel
 from panels.log import LogPanel
 from panels.project import ProjectPanel
@@ -52,12 +54,12 @@ BAD_NAME_CHARS = '\\/:*?"<>|'
 
 # 아직 옮기지 않은 동작 {이름: Qt 전환 단계}. Docs\Qt-Migration.md 6절.
 PENDING = {
-    u"매크로 검사": 3,
     u"그래프로 변환": 4,
     u"매크로 설정": 5, u"감시 설정": 5, u"환경 점검": 5, u"화면 정보": 5,
     u"좌표계 대조": 5, u"새 하위 매크로": 5, u"매크로 이름 변경": 5,
     u"매크로 복제": 5, u"매크로 삭제": 5, u"폴더로 정리": 5,
     u"이미지 지정": 6, u"이미지 이름 변경": 6, u"이미지 삭제": 6,
+    u"화면에서 집기": 6, u"키 선택": 6,
     u"실행": 7, u"선택한 노드부터 실행": 7, u"이어서 실행": 7,
     u"일시정지 / 재개": 7, u"중지": 7,
 }
@@ -80,6 +82,9 @@ class MainWindow(QMainWindow):
         # 그래프 편집 동작. (QWidget.actions() 와 겹치지 않게 editing 이라 부른다)
         self.editing = GraphActions(self)
         self.palette = None             # 열려 있는 검색 팔레트
+        # 검사에서 문제가 나온 노드 {id: "err" | "warn"}. 다음 검사나 다른
+        # 매크로를 열 때까지 노드에 표식으로 남는다.
+        self.problems = {}
 
         self.setWindowTitle(TITLE)
         self.resize(*DEFAULT_SIZE)
@@ -136,10 +141,9 @@ class MainWindow(QMainWindow):
         self.library = LibraryPanel(self)
         self.submacros = SubMacroPanel(self)
         self.project = ProjectPanel(self)
-        self.properties = QTreeWidget()
-        self.properties.setHeaderLabels([u"항목", u"값"])
-        self.properties.setRootIsDecorated(False)
+        self.properties = PropertyPanel(self)
         self.log = LogPanel()
+        self.log.node_clicked.connect(self.editing.reveal_node)
         widgets = {"library": self.library, "submacros": self.submacros,
                    "project": self.project, "properties": self.properties,
                    "log": self.log}
@@ -234,7 +238,7 @@ class MainWindow(QMainWindow):
         add(m_run, u"일시정지 / 재개", shortcut="F6", pending=u"일시정지 / 재개")
         add(m_run, u"중지", pending=u"중지")
         m_run.addSeparator()
-        add(m_run, u"매크로 검사", shortcut="F7", pending=u"매크로 검사")
+        add(m_run, u"매크로 검사", self.validate_macro, "F7")
 
         m_tools = bar.addMenu(u"도구")
         add(m_tools, u"매크로 설정...", pending=u"매크로 설정")
@@ -339,7 +343,7 @@ class MainWindow(QMainWindow):
         self.undo_button = button("undo", u"↶ 취소", self.undo, u"실행 취소 (Ctrl+Z)")
         self.redo_button = button("redo", u"↷ 다시", self.redo, u"다시 실행 (Ctrl+Y)")
         bar.addSeparator()
-        button("check", u"✓ 검사 (F7)", lambda: self.not_yet(u"매크로 검사"),
+        button("check", u"✓ 검사 (F7)", self.validate_macro,
                u"실행하지 않고 매크로의 문제를 찾습니다.\n"
                u"문제가 있는 노드에 표식이 붙고, 로그의 노드 id 를 누르면 그 노드로 갑니다.")
         button("find", u"노드 찾기 (Ctrl+F)", self.open_node_finder,
@@ -439,6 +443,7 @@ class MainWindow(QMainWindow):
         if kind in ("restore", "reload"):
             self.rebuild_scene()
         else:
+            self.problems = {}          # 다른 매크로의 표식을 끌고 오지 않는다
             self._release_scene()
             self._build_scene()
             self.focus_opened_macro()
@@ -458,6 +463,7 @@ class MainWindow(QMainWindow):
         self.scene = GraphScene(document.graph, document.resource_dir,
                                 on_modified=document.mark_dirty)
         self.scene.on_link_changed = self._log_link
+        self.scene.problems = self.problems
         self.scene.selectionChanged.connect(self._on_selection_changed)
         self.view.setScene(self.scene)
         self.stack.setCurrentWidget(self.view)
@@ -482,6 +488,8 @@ class MainWindow(QMainWindow):
         self.scene.active_id = active if active in self.scene.items_by_id else None
         self.scene.select_ids(select)
         self._on_selection_changed()
+        # 같은 노드를 계속 고르고 있어도 값은 바뀌었을 수 있다 (사용 해제 등)
+        self.properties.rebuild()
 
     def _log_link(self, source_id, pin, target_id):
         if target_id is None:
@@ -546,21 +554,35 @@ class MainWindow(QMainWindow):
         return True
 
     def _on_selection_changed(self):
-        self.properties.clear()
         active = self.active_id()
-        if active is not None:
-            node = self.document.graph.node(active)
+        node = self.document.graph.node(active) if active is not None else None
+        if node is not None:
             # 마지막으로 고른 노드. 편집 내용이 아니라서 수정 표시를 하지 않는다.
             self.document.graph.last_selected = active
-            rows = [(u"종류", schema.step_label(node.get("type"))),
-                    (u"id", node.get("id"))]
-            summary = schema.summarize(node)
-            if summary:
-                rows.append((u"요약", summary))
-            for key, value in rows:
-                QTreeWidgetItem(self.properties, [key, u"%s" % (value,)])
-            self.properties.resizeColumnToContents(0)
+        self.properties.show_node(node)
         self._update_status_info()
+
+    def node_edited(self, node):
+        """속성 패널이 노드의 값을 고쳤다. 실행 취소 기록과 노드 그림을 맞춘다."""
+        self.document.mark_dirty()
+        item = self.scene.items_by_id.get(node.get("id")) \
+            if self.scene is not None and node is not None else None
+        if item is not None:
+            item.relayout()             # 요약 글이나 이미지가 바뀌면 높이가 달라진다
+            item.update()
+            for wire in item.wires:
+                wire.refresh()
+
+    def ask_condition(self, cond):
+        """조건 하나를 따로 뜬 창에서 고친다. [확인] 이면 True."""
+        return edit_condition_dialog(self, cond)
+
+    def focus_properties(self):
+        """노드를 더블클릭했을 때. 속성 패널을 보이게 하고 첫 칸으로 간다."""
+        dock = self.docks["properties"]
+        dock.show()
+        dock.raise_()
+        self.properties.setFocus()
 
     def _update_title(self):
         document = self.document
@@ -601,6 +623,8 @@ class MainWindow(QMainWindow):
 
     def confirm_discard(self):
         """지금 매크로를 떠나도 되는가. 수정이 있으면 저장할지 묻는다."""
+        # 아직 안 들어간 입력이 있으면 수정 표시가 없어서 묻지도 않고 버려진다.
+        self.properties.flush()
         document = self.document
         if document.dirty:
             answer = self.ask_save_changes()
@@ -679,6 +703,8 @@ class MainWindow(QMainWindow):
         return True
 
     def save_macro(self):
+        # 칸에 Enter 를 치지 않은 채 Ctrl+S 를 눌러도 방금 친 값이 들어가야 한다.
+        self.properties.flush()
         if not self.document.path:
             return self.save_macro_as()
         try:
@@ -865,7 +891,69 @@ class MainWindow(QMainWindow):
             hint=u"노드 찾기 - id, 이름, 내용  (Enter 이동, Esc 닫기)")
         return self.palette
 
+    def validate_macro(self):
+        """실행하지 않고 매크로의 문제를 찾는다. 문제가 없으면 True.
+
+        결과는 로그에 적고, 메시지가 가리키는 노드에 표식을 붙인다. 감시 설정과
+        해상도 대응에 대한 검사는 그 대화상자와 함께 5단계에서 옮긴다.
+        """
+        self.properties.flush()
+        document = self.document
+        macro = document.macro
+        warnings = []
+        if document.mode == "graph":
+            problems, warnings = document.graph.validate()
+        else:
+            problems = macro.validate(warnings)
+        problems = list(problems) + self.editing.check_call_targets()
+        warnings = list(warnings)
+        warnings.extend(u"이미지 %s (%s): %s" % (name, where, why)
+                        for where, name, why in macro.risky_images(self.system_dpi()))
+        missing = macro.missing_images()
+        self._mark_problem_nodes(problems, warnings)
+        for line in warnings:
+            self.log_line(u"경고: %s" % line, "err")
+        if not problems and not missing:
+            unit = u"노드" if document.mode == "graph" else u"단계"
+            self.log_line(u"검사 통과 - %d%s, 오류 없음" % (macro.count(), unit), "ok")
+            self.set_status(u"검사 통과%s" % (u" (경고 %d건)" % len(warnings)
+                                           if warnings else u""))
+            return True
+        for line in problems:
+            self.log_line(u"정의 오류: %s" % line, "err")
+        for where, name in missing:
+            self.log_line(u"이미지 없음: %s (%s)" % (name, where), "err")
+        self.set_status(u"문제 %d건" % (len(problems) + len(missing)))
+        return False
+
+    @staticmethod
+    def system_dpi():
+        """OculiX 가 보는 시스템 DPI. 96 x 주 모니터 배율 (125% 면 120).
+
+        투명 템플릿 검사(pnginfo.mask_dpi_risk)의 기준이다.
+        """
+        from PySide6.QtGui import QGuiApplication
+        screen = QGuiApplication.primaryScreen()
+        return 96.0 * (screen.devicePixelRatio() if screen is not None else 1.0)
+
+    def _mark_problem_nodes(self, problems, warnings):
+        """검사 메시지가 가리키는 노드에 표식을 붙인다. 오류가 경고보다 우선한다."""
+        self.problems.clear()
+        if self.document.mode != "graph":
+            return {}
+        known = set(node.get("id") for node in self.document.graph.nodes)
+        for level, lines in (("warn", warnings), ("err", problems)):
+            for line in lines:
+                for node_id in helptext.NODE_ID_RE.findall(line):
+                    if node_id in known:
+                        self.problems[node_id] = level
+        if self.scene is not None:
+            for item in self.scene.node_items():
+                item.update()
+        return dict(self.problems)
+
     def undo(self):
+        self.properties.flush()         # 칸에 치던 값도 한 단계다
         if self.document.undo():
             self.set_status(u"실행 취소")
             return True
@@ -873,6 +961,7 @@ class MainWindow(QMainWindow):
         return False
 
     def redo(self):
+        self.properties.flush()
         if self.document.redo():
             self.set_status(u"다시 실행")
             return True

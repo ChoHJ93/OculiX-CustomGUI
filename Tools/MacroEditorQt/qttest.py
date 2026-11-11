@@ -304,8 +304,9 @@ check(u"연 직후 배율은 100%%", abs(window.view.zoom() - 1.0) < 1e-6,
       u"%.2f" % window.view.zoom())
 check(u"시작 노드로 이동", window.goto_entry_node()
       and scene.selected_ids() == ["n1"])
-check(u"고른 노드의 정보가 속성 패널에 보임",
-      window.properties.topLevelItemCount() >= 2)
+check(u"고른 노드가 속성 패널에 보임",
+      window.properties.node is document.graph.node("n1")
+      and window.properties.widget_for("message") is not None)
 check(u"고른 노드를 기억하되 수정으로 치지 않음",
       document.graph.last_selected == "n1" and not document.dirty)
 _zoom = window.view.zoom()
@@ -827,8 +828,9 @@ check(u"팔레트에서 고른 매크로는 호출 노드로",
       and len(graph().nodes) == _count + 2)
 
 palette = window.open_node_palette((700, 300))
-app.processEvents()
-check(u"팔레트 창이 열림", palette is not None and palette.isVisible()
+app.processEvents()               # 속성 패널이 치운 위젯들이 이때 삭제된다
+check(u"팔레트 창이 열림 (속성 패널이 다시 지어져도 닫히지 않는다)",
+      palette is not None and palette.isVisible()
       and len(palette.rows()) == len(editing.palette_items()))
 palette.entry.setText(u"대기")
 check(u"글자를 치면 걸러진다",
@@ -934,7 +936,7 @@ QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.ControlModifier, _at("n3"))
 check(u"Ctrl + 클릭으로 추가", sorted(window.picked_ids()) == ["n2", "n3"]
       and window.active_id() == "n3")
 check(u"속성 패널은 마지막에 누른 노드",
-      window.properties.topLevelItem(1).text(1) == "n3")
+      window.properties.node is graph().node("n3"))
 check(u"여럿 고르면 상태줄에 개수", u"선택 2개" in window.status_info.text())
 QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.AltModifier, _at("n2"))
 check(u"Alt + 클릭으로 제외", window.picked_ids() == ["n3"])
@@ -997,7 +999,8 @@ check(u"호출 노드의 우클릭 메뉴에 [호출 대상 열기]",
 window.reset_view()
 app.processEvents()
 QTest.mouseDClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, _at(_call["id"]))
-check(u"호출 노드를 더블클릭하면 대상 매크로가 열림", document.name == u"그래프 예시")
+check(u"호출 노드를 더블클릭하면 대상 매크로가 열림", document.name == u"그래프 예시",
+      u"%s / %s / %r" % (document.name, window.status_text, answers.kinds()))
 
 
 # ---------------------------------------------------------------------------
@@ -1036,6 +1039,500 @@ check(u"트리 형식에서는 그래프 편집이 안 된다고 알린다",
 answers.asked = []
 check(u"트리 형식에서 호출 노드 추가는 이유를 알린다",
       window.insert_call_node("GraphDemo") is None and answers.kinds() == ["info"])
+
+
+# ---------------------------------------------------------------------------
+section(u"모든 단계 종류: 추가 + 속성 폼 생성")
+
+from PySide6.QtCore import QTimer  # noqa: E402
+from properties import values as prop_values  # noqa: E402
+from properties.condition import ConditionEditor, edit_condition_dialog  # noqa: E402
+from panels.log import link_spans  # noqa: E402
+
+schema = main_window.schema
+_params_macro = _graph(u"매개변수 있음", 1)
+_params_macro["params"] = [{"name": "count", "type": "int", "default": 1},
+                           {"name": "who", "type": "string"}]
+_write(macro_file("WithParams"), _params_macro)
+_write(macro_file("Props"), _graph(u"속성 연습", 2))
+window.open_macro_path(macro_file("Props"))
+panel = window.properties
+GROUPED = ("condition", "target")
+
+
+def pick(node_id):
+    window.scene.active_id = node_id
+    window.scene.select_ids([node_id])
+    app.processEvents()
+    return graph().node(node_id)
+
+
+check(u"아무것도 고르지 않으면 조작 안내", panel.node is None
+      and panel.fields == [] and panel.box.count() == 2)
+_bad = []
+for _type in schema.STEP_TYPES:
+    try:
+        _node = editing.add_node(_type, 0, 0)
+        pick(_node["id"])
+        for _field in schema.fields_for(_type):
+            if _field["type"] in GROUPED or not panel.field_visible(_field):
+                continue
+            if panel.widget_for(_field["name"], _node) is None:
+                _bad.append(u"%s.%s" % (_type, _field["name"]))
+        for _field in schema.COMMON_FIELDS:
+            if panel.widget_for(_field["name"], _node) is None:
+                _bad.append(u"%s.%s" % (_type, _field["name"]))
+        if panel.node is not _node:
+            _bad.append(u"%s (패널이 다른 노드)" % _type)
+    except Exception as _exc:                       # noqa: BLE001
+        _bad.append(u"%s: %r" % (_type, _exc))
+check(u"노드 종류 %d개 모두 폼이 만들어짐" % len(schema.STEP_TYPES), not _bad,
+      u"%r" % (_bad,))
+_types_seen = set(f["type"] for spec in schema.STEP_TYPES.values()
+                  for f in spec["fields"]) | set(
+    f["type"] for spec in schema.CONDITION_TYPES.values() for f in spec["fields"])
+check(u"스키마의 필드 타입을 모두 안다",
+      _types_seen <= {"str", "text", "int", "float", "bool", "choice", "image",
+                      "point", "screenpoint", "rgb", "region", "tolerance",
+                      "condition", "condition_list", "target", "points", "window",
+                      "args", "keycombo", "macro_ref", "param_name", "foreach",
+                      "call_args"}, u"%r" % (sorted(_types_seen),))
+check(u"좌표 기준 칸은 해상도 대응을 쓰지 않으면 숨김",
+      panel.widget_for("space") is None)
+_drag = next(n for n in graph().nodes if n["type"] == "drag")
+pick(_drag["id"])
+check(u"드래그의 시작/끝은 안쪽 칸으로",
+      panel.widget_for("image", _drag["from"]) is not None
+      and panel.widget_for("point", _drag["to"]) is not None
+      and panel.widget_for("targetOffset", _drag["from"]) is not None)
+_key = next(n for n in graph().nodes if n["type"] == "key")
+_key["key"], _key["modifiers"] = "s", ["CTRL", "SHIFT"]
+pick("n1")
+pick(_key["id"])
+check(u"키 조합은 읽을 수 있는 글로", panel.widget_for("key").text() == u"Ctrl + Shift + s",
+      panel.widget_for("key").text())
+
+
+# ---------------------------------------------------------------------------
+section(u"모든 조건 종류: 조건 편집기 생성")
+
+_if = next(n for n in graph().nodes if n["type"] == "if")
+pick(_if["id"])
+editor = panel.widget_for("condition", _if)
+check(u"조건 분기에 조건 편집기", isinstance(editor, ConditionEditor)
+      and _if["condition"]["type"] == "imageExists")
+_bad = []
+for _ctype, _spec in schema.CONDITION_TYPES.items():
+    try:
+        editor.set_type(_ctype)
+        _cond = _if["condition"]
+        if _cond.get("type") != _ctype:
+            _bad.append(u"%s (종류가 안 바뀜)" % _ctype)
+        for _field in _spec["fields"]:
+            if _field["type"] in ("condition", "condition_list") \
+                    or not panel.field_visible(_field):
+                continue
+            if panel.widget_for(_field["name"], _cond) is None:
+                _bad.append(u"%s.%s" % (_ctype, _field["name"]))
+    except Exception as _exc:                       # noqa: BLE001
+        _bad.append(u"%s: %r" % (_ctype, _exc))
+check(u"조건 종류 %d개 모두 폼이 만들어짐" % len(schema.CONDITION_TYPES), not _bad,
+      u"%r" % (_bad,))
+check(u"같은 종류를 다시 고르면 아무 일도 없음", not editor.set_type(_if["condition"]["type"]))
+editor.set_type("not")
+check(u"NOT 안에 조건이 하나 더", _if["condition"]["condition"]["type"] == "imageExists"
+      and len(editor.findChildren(ConditionEditor)) == 1)
+editor.findChildren(ConditionEditor)[0].set_type("colorMatches")
+check(u"안쪽 조건을 바꾸면 데이터에 반영",
+      _if["condition"] == {"type": "not",
+                           "condition": schema.new_condition("colorMatches")},
+      u"%r" % (_if["condition"],))
+
+
+# ---------------------------------------------------------------------------
+section(u"AND/OR 조건 목록에 조건 추가")
+
+editor.set_type("all")
+_answers = {"ok": True, "seen": []}
+
+
+def _fake_condition(cond):
+    _answers["seen"].append(dict(cond))
+    if _answers["ok"]:
+        cond["image"] = "sample.png"
+    return _answers["ok"]
+
+
+window.ask_condition = _fake_condition
+check(u"조건 추가", editor.add_item()
+      and _if["condition"]["conditions"] == [
+          dict(schema.new_condition("imageExists"), image="sample.png")],
+      u"%r" % (_if["condition"]["conditions"],))
+check(u"목록에 조건이 글로 보임", editor.list.count() == 1
+      and editor.list.item(0).text() == schema.describe_condition(
+          _if["condition"]["conditions"][0]), editor.list.item(0).text())
+_answers["ok"] = False
+check(u"추가 창을 취소하면 늘지 않음", not editor.add_item()
+      and len(_if["condition"]["conditions"]) == 1)
+check(u"고르지 않고 편집/삭제하면 아무 일도 없음",
+      not editor.edit_item() and not editor.remove_item())
+editor.list.setCurrentRow(0)
+_answers["ok"] = True
+check(u"편집", editor.edit_item() and _answers["seen"][-1].get("image") == "sample.png")
+editor.list.setCurrentRow(0)
+check(u"삭제", editor.remove_item() and _if["condition"]["conditions"] == [])
+del window.ask_condition
+
+# 실제 창: [확인] 은 종류를 바꾸지 않아도 조건이 비지 않아야 한다.
+# tkinter 편집기에서 빈 조건 {} 이 들어가 실행이 죽던 버그의 재현이다.
+_fresh = schema.new_condition("imageExists")
+QTimer.singleShot(0, lambda: app.activeModalWidget().accept())
+check(u"조건 창에서 그대로 [확인] 해도 조건이 비지 않음",
+      edit_condition_dialog(window, _fresh) and _fresh.get("type") == "imageExists",
+      u"%r" % (_fresh,))
+_kept = dict(_fresh)
+QTimer.singleShot(0, lambda: app.activeModalWidget().reject())
+check(u"조건 창을 취소하면 원본이 그대로",
+      not edit_condition_dialog(window, _fresh) and _fresh == _kept)
+
+
+# ---------------------------------------------------------------------------
+section(u"값 편집 -> 데이터 반영")
+
+check(u"글자 -> 값",
+      prop_values.text_to_value("int", "3") == 3
+      and prop_values.text_to_value("float", "0.5") == 0.5
+      and prop_values.text_to_value("point", "10, 20") == [10, 20]
+      and prop_values.text_to_value("region", "1 2 3 4") == [1, 2, 3, 4]
+      and prop_values.text_to_value("rgb", "255,0,10") == [255, 0, 10]
+      and prop_values.text_to_value("tolerance", "10") == 10
+      and prop_values.text_to_value("tolerance", "10,5,20") == [10, 5, 20]
+      and prop_values.text_to_value("points", "300,400 ; 500,200") == [[300, 400], [500, 200]]
+      and prop_values.text_to_value("str", u"그대로") == u"그대로")
+check(u"값 -> 글자",
+      prop_values.value_to_text([10, 20]) == "10, 20"
+      and prop_values.value_to_text([[1, 2], [3, 4]]) == "1, 2 ; 3, 4"
+      and prop_values.value_to_text(None) == ""
+      and prop_values.value_to_text(0.5) == "0.5"
+      and prop_values.value_to_text(graph_model.param_ref("ch")) == "$ch")
+
+
+def _refused(ftype, text):
+    try:
+        prop_values.text_to_value(ftype, text)
+    except ValueError as exc:
+        return u"%s" % exc
+    return None
+
+
+check(u"틀린 값은 이유를 한국어로",
+      _refused("int", "abc") == u"숫자가 아닙니다: abc"
+      and _refused("point", "1") == u"숫자 2개가 필요합니다"
+      and _refused("tolerance", "1 2") == u"숫자 1개 또는 3개"
+      and u"세미콜론" in _refused("points", "1,2,3"),
+      u"%r" % (_refused("int", "abc"),))
+
+_wait = next(n for n in graph().nodes if n["type"] == "wait")
+pick(_wait["id"])
+window.document.flush_history()
+entry = panel.widget_for("seconds")
+check(u"칸에 지금 값이 보임", entry.text() == "1.0", entry.text())
+entry.setText("2.5")
+entry.commit()
+check(u"고친 값이 데이터에 들어감", _wait["seconds"] == 2.5 and document.dirty)
+document.flush_history()          # 여기까지가 한 단계
+check(u"노드의 요약 글도 바뀜",
+      u"2.5" in window.scene.items_by_id[_wait["id"]].detail,
+      window.scene.items_by_id[_wait["id"]].detail)
+entry.setText("abc")
+entry.commit()
+check(u"틀린 값은 넣지 않고 알린다", _wait["seconds"] == 2.5
+      and window.status_text == u"초: 숫자가 아닙니다: abc", window.status_text)
+entry.setText("")
+entry.commit()
+check(u"비우면 키를 지운다", "seconds" not in _wait)
+document.flush_history()
+window.undo()
+check(u"값 편집을 되돌림", graph().node(_wait["id"])["seconds"] == 2.5)
+_wait = pick(_wait["id"])
+check(u"되돌린 뒤 패널이 새 값을 보임",
+      panel.node is _wait and panel.widget_for("seconds").text() == "2.5")
+
+label = panel.widget_for("label")
+label.setText(u"잠깐 쉬기")
+label.commit()
+check(u"이름을 바꾸면 노드 머리에 반영", _wait["label"] == u"잠깐 쉬기")
+box = panel.widget_for("enabled")
+check(u"사용 칸의 기본은 켜짐", box.isChecked() and "enabled" not in _wait)
+box.click()
+check(u"끄면 enabled: false", _wait.get("enabled") is False)
+box.click()
+check(u"다시 켜면 키를 남기지 않음", "enabled" not in _wait)
+combo = panel.widget_for("onFail")
+combo.setCurrentIndex(1)
+combo.activated.emit(1)
+check(u"고르는 칸", _wait.get("onFail") == "continue")
+combo.setCurrentIndex(0)
+combo.activated.emit(0)
+check(u"기본값을 고르면 키를 지운다", "onFail" not in _wait)
+
+_color = next(n for n in graph().nodes if n["type"] == "waitColor")
+pick(_color["id"])
+entry = panel.widget_for("rgb")
+entry.setText("200, 30, 30")
+entry.commit()
+check(u"색 칸 옆에 그 색이 보임", _color["rgb"] == [200, 30, 30]
+      and entry.swatch.colour == "#c81e1e", entry.swatch.colour)
+entry = panel.widget_for("tolerance")
+check(u"기본값이 칸에 보임", entry.text() == "10")
+_typed = next(n for n in graph().nodes if n["type"] == "type")
+pick(_typed["id"])
+panel.widget_for("text").setPlainText(u"여러 줄\n글자")
+check(u"여러 줄 글자 칸은 치는 대로 들어감", _typed["text"] == u"여러 줄\n글자")
+_click = next(n for n in graph().nodes if n["type"] == "click")
+pick(_click["id"])
+_before_log = len(window.log.texts())
+_buttons = [b for b in panel.findChildren(main_window.QWidget)
+            if getattr(b, "text", None) and callable(b.text) and b.text() == u"찍기"]
+_buttons[0].click()
+check(u"화면에서 집는 버튼은 아직 없다고 알린다",
+      len(_buttons) >= 1 and u"6단계" in window.log.texts()[-1])
+
+
+# ---------------------------------------------------------------------------
+section(u"속성칸을 Enter 없이 빠져나가도 값이 남는가")
+
+_a = pick("n1")
+panel.widget_for("message").setText(u"치다 만 글")
+pick("n2")
+check(u"다른 노드를 고르면 먼저 들어간다", _a["message"] == u"치다 만 글")
+panel.widget_for("message").setText(u"저장 직전")
+window.save_macro()
+check(u"저장하면 방금 친 값까지 저장",
+      [n["message"] for n in read_json(macro_file("Props"))["nodes"]
+       if n["id"] == "n2"] == [u"저장 직전"])
+document.flush_history()
+panel.widget_for("message").setText(u"되돌리기 직전")
+window.undo()
+check(u"실행 취소는 치던 값을 한 단계로 넣은 뒤 되돌린다",
+      graph().node("n2")["message"] == u"저장 직전")
+window.redo()
+check(u"다시 실행하면 치던 값이 돌아옴",
+      graph().node("n2")["message"] == u"되돌리기 직전")
+pick("n1")
+panel.widget_for("message").setText(u"열기 직전")
+answers.asked = []
+answers.save = "cancel"
+window.open_macro_path(macro_file("GraphDemo"))
+check(u"떠나려 할 때 치던 값이 있으면 저장할지 묻는다",
+      answers.kinds() == ["save"] and graph().node("n1")["message"] == u"열기 직전")
+_count = len(panel._commits)
+panel.flush()
+panel.flush()
+check(u"건드리지 않은 칸은 다시 넣지 않음", len(panel._commits) == _count)
+
+
+# ---------------------------------------------------------------------------
+section(u"반복 - 횟수와 조건은 한쪽만")
+
+answers.save = "discard"
+_repeat = next(n for n in graph().nodes if n["type"] == "repeat")
+pick(_repeat["id"])
+check(u"새 반복은 횟수 1", _repeat.get("times") == 1 and "while" not in _repeat)
+panel.widget_for("while", _repeat).set_type("imageExists")
+app.processEvents()
+check(u"조건을 고르면 횟수를 치우고 최대 반복을 넣는다",
+      "times" not in _repeat and _repeat["while"]["type"] == "imageExists"
+      and _repeat.get("maxIterations") == 100
+      and u"조건 반복으로 바꿨습니다" in window.status_text, window.status_text)
+check(u"다시 지은 패널에 최대 반복이 보임",
+      panel.widget_for("maxIterations").text() == "100"
+      and panel.widget_for("times").text() == "")
+entry = panel.widget_for("times")
+entry.setText("3")
+entry.commit()
+app.processEvents()
+check(u"횟수를 넣으면 조건을 치운다",
+      _repeat.get("times") == 3 and "while" not in _repeat
+      and "maxIterations" not in _repeat
+      and u"횟수 반복으로 바꿨습니다" in window.status_text, window.status_text)
+_repeat["while"] = schema.new_condition("imageExists")
+_repeat.pop("times")
+panel.rebuild()
+entry = panel.widget_for("maxIterations")
+entry.setText("50")
+entry.commit()
+check(u"다른 칸을 고쳐도 조건은 그대로", "while" in _repeat
+      and _repeat["maxIterations"] == 50)
+
+
+# ---------------------------------------------------------------------------
+section(u"값 목록 반복 (forEach)")
+
+each = panel.widget_for("forEach")
+each.name_edit.setText("ch")
+each.values_edit.setText("2, 3, 4")
+each.commit()
+app.processEvents()
+check(u"값 목록 반복으로 바꾸면 횟수/조건을 치운다",
+      _repeat.get("forEach") == {"param": "ch", "type": "int", "values": [2, 3, 4]}
+      and "while" not in _repeat and "maxIterations" not in _repeat,
+      u"%r" % (_repeat,))
+each = panel.widget_for("forEach")
+check(u"다시 지은 패널에 값이 보이고 쓰는 법을 알려 준다",
+      each.name_edit.text() == "ch" and each.values_edit.text() == "2, 3, 4"
+      and any(u"$ch" in w.text() for w in each.findChildren(main_window.QLabel)))
+each.values_edit.setText("2, x")
+each.commit()
+check(u"타입에 안 맞는 값은 넣지 않고 알린다",
+      _repeat["forEach"]["values"] == [2, 3, 4] and u"2번째 값" in window.status_text,
+      window.status_text)
+each.values_edit.setText("")
+each.commit()
+check(u"값이 없으면 알린다", u"하나 이상" in window.status_text
+      and _repeat["forEach"]["values"] == [2, 3, 4])
+each.values_edit.setText("2, 3, 4")
+each.name_edit.setText("")
+each.commit()
+check(u"이름을 비우면 값 목록 반복을 지운다", "forEach" not in _repeat)
+
+
+# ---------------------------------------------------------------------------
+section(u"매크로 매개변수")
+
+_call = next(n for n in graph().nodes if n["type"] == "call")
+pick(_call["id"])
+# 반복 패널을 떠난 뒤에 넣는다 (떠날 때 그 패널의 빈 이름 칸이 반영된다)
+_repeat["forEach"] = {"param": "ch", "type": "int", "values": [2, 3]}
+check(u"대상을 고르기 전에는 안내만",
+      panel.widget_for("args").entries == {})
+combo = panel.widget_for("macro")
+check(u"매크로 칸에 라이브러리 목록",
+      any(combo.itemText(i).startswith(u"WithParams") for i in range(combo.count())))
+combo.setCurrentText(u"WithParams  —  매개변수 있음")
+combo.lineEdit().editingFinished.emit()
+app.processEvents()
+check(u"목록에서 고르면 참조 이름만 저장", _call.get("macro") == "WithParams")
+args = panel.widget_for("args")
+check(u"넘길 값 칸은 대상의 선언에서 만든다", sorted(args.entries) == ["count", "who"])
+args.entries["count"].setText("5")
+args.entries["count"].commit()
+check(u"선언 타입으로 바꿔 저장", _call["args"] == {"count": 5}, u"%r" % (_call.get("args"),))
+args.entries["count"].setText("many")
+args.entries["count"].commit()
+check(u"타입에 안 맞으면 넣지 않고 알린다",
+      _call["args"] == {"count": 5} and u"count" in window.status_text,
+      window.status_text)
+args.entries["count"].setText("$ch")
+args.entries["count"].commit()
+check(u"$이름 으로 반복 변수를 넘긴다",
+      _call["args"]["count"] == graph_model.param_ref("ch"),
+      u"%r / %s / %r" % (_call["args"], window.status_text,
+                         graph_model.scope_param_names(window.document.macro.data)))
+args.entries["count"].setText("$nope")
+args.entries["count"].commit()
+check(u"없는 이름은 알린다", u"없는 이름" in window.status_text
+      and _call["args"]["count"] == graph_model.param_ref("ch"))
+args.entries["count"].setText("")
+args.entries["count"].commit()
+check(u"비우면 지운다", "count" not in _call["args"])
+_call["args"]["old"] = 7
+panel.rebuild()
+args = panel.widget_for("args")
+check(u"대상에 없는 값은 지우지 않고 따로 보인다",
+      [k for k, _b in args.stale] == ["old"] and _call["args"]["old"] == 7)
+args.stale[0][1].remove()
+app.processEvents()
+check(u"[지우기] 로 지운다", "old" not in _call["args"]
+      and panel.widget_for("args").stale == [])
+combo = panel.widget_for("macro")
+combo.setCurrentText(u"NoSuchMacro")
+combo.lineEdit().editingFinished.emit()
+app.processEvents()
+check(u"없는 매크로를 적으면 알린다", _call["macro"] == "NoSuchMacro"
+      and u"호출 대상을 찾을 수 없습니다" in window.log.texts()[-1])
+check(u"[열기] 는 대상이 없으면 그대로",
+      not window.open_macro_ref("NoSuchMacro"))
+
+window.document.macro.data["params"] = [{"name": "level", "type": "int"}]
+# 실행 취소를 거치면 노드 dict 가 새로 만들어진다. 앞에서 잡아 둔 것은 낡았다.
+_if = next(n for n in graph().nodes if n["type"] == "if")
+pick("n1")
+pick(_if["id"])
+panel.widget_for("condition", _if).set_type("paramCompare")
+combo = panel.widget_for("param", _if["condition"])
+check(u"매개변수 조건은 선언된 이름과 반복 변수에서 고른다",
+      [combo.itemText(i) for i in range(combo.count())] == ["level", "ch"],
+      u"%r" % ([combo.itemText(i) for i in range(combo.count())],))
+combo.setCurrentIndex(0)
+combo.activated.emit(0)
+check(u"고른 이름이 저장", _if["condition"]["param"] == "level")
+_if["condition"]["param"] = "gone"
+panel.rebuild()
+combo = panel.widget_for("param", _if["condition"])
+check(u"선언에서 사라진 이름은 지우지 않고 보여 준다", combo.currentText() == "gone")
+
+
+# ---------------------------------------------------------------------------
+section(u"검사 기능 / 검사 결과를 노드에 표시")
+
+window.document.macro.dirty = False
+_write(macro_file("Check"), _graph(u"검사 연습", 3))
+window.open_macro_path(macro_file("Check"))
+_mark = len(window.log.texts())
+check(u"문제 없는 매크로는 통과", window.validate_macro()
+      and window.status_text.startswith(u"검사 통과")
+      and any(u"검사 통과 - 3노드" in t for t in window.log.texts()[_mark:]),
+      u"%r" % (window.log.texts()[_mark:],))
+check(u"통과하면 표식이 없음", window.problems == {})
+_broken = editing.add_node("call", 60, 400)
+graph().connect("n3", "next", _broken["id"])
+window.rebuild_scene()
+_mark = len(window.log.texts())
+check(u"대상 없는 호출 노드는 걸린다", not window.validate_macro()
+      and window.status_text.startswith(u"문제 "))
+_lines = window.log.texts()[_mark:]
+check(u"로그에 '정의 오류' 줄",
+      any(t.startswith(u"정의 오류: ") and _broken["id"] in t for t in _lines),
+      u"%r" % (_lines,))
+check(u"그 노드에 오류 표식", window.problems.get(_broken["id"]) == "err"
+      and window.scene.problems is window.problems, u"%r" % (window.problems,))
+_line = next(t for t in _lines if t.startswith(u"정의 오류: ") and _broken["id"] in t)
+check(u"검사 줄의 노드 id 는 바로가기", [s[2] for s in link_spans(_line)].count(_broken["id"]) >= 1)
+check(u"실행 로그 줄의 노드 id 는 바로가기가 아니다",
+      link_spans(u"[12:00:01] 클릭 (n3) 완료") == [])
+window.scene.clearSelection()
+window.log.node_clicked.emit(_broken["id"])
+check(u"바로가기를 누르면 그 노드로", window.picked_ids() == [_broken["id"]])
+window.undo() if False else None
+_broken["macro"] = "GraphDemo"
+check(u"고치고 다시 검사하면 표식이 사라짐",
+      window.validate_macro() and window.problems == {})
+_img_node = editing.add_node("waitImage", 60, 600)
+_img_node["image"] = "no_such.png"
+graph().connect(_broken["id"], "next", _img_node["id"])
+window.save_macro()
+_mark = len(window.log.texts())
+check(u"없는 이미지는 '이미지 없음' 으로", not window.validate_macro()
+      and any(t.startswith(u"이미지 없음: no_such.png") for t in window.log.texts()[_mark:]),
+      u"%r" % (window.log.texts()[_mark:],))
+window.open_macro_path(macro_file("GraphDemo"))
+check(u"다른 매크로를 열면 표식을 끌고 오지 않음", window.problems == {})
+window.reset_view()
+app.processEvents()
+window.docks["properties"].hide()
+QTest.mouseDClick(window.view.viewport(), Qt.LeftButton, Qt.NoModifier,
+                  window.view.mapFromScene(
+                      window.scene.items_by_id["n2"].mapToScene(QPointF(60, 40))))
+check(u"노드를 더블클릭하면 속성 패널이 보임", window.docks["properties"].isVisible())
+answers.file = macro_file("Example")
+window.open_macro()
+_mark = len(window.log.texts())
+window.validate_macro()
+check(u"트리 형식도 검사한다", len(window.log.texts()) > _mark
+      and panel.node is None)
+check(u"3단계까지의 동작은 모두 옮겨졌다",
+      not [n for n, p in main_window.PENDING.items() if p <= 3])
 
 
 # ---------------------------------------------------------------------------

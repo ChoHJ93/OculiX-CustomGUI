@@ -87,7 +87,7 @@
 | `paths.py` | 프로젝트 루트(파일 위치에서 계산)와 Java·OculiX JAR 찾기. **경로 상수는 여기에만 있다.** tkinter 비의존 |
 | `envcheck.py` | 실행 환경 점검 (`run_checks`: Python, Java, JAR, 프로젝트 파일, 화면보호기, 권한)과 점검 창 (`show`). 읽기만 한다 |
 | `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`). tkinter 비의존 |
-| `helptext.py` | 두 편집기가 함께 쓰는 긴 글과 상수 (`SHORTCUT_HELP`, `RECENT_LIMIT`). 화면 도구 비의존 |
+| `helptext.py` | 두 편집기가 함께 쓰는 긴 글과 상수 (`SHORTCUT_HELP`, `RECENT_LIMIT`, `NODE_ID_RE`, `LINKABLE_PREFIXES`). 화면 도구 비의존 |
 | `widgets.py` | 공용 위젯: `Tooltip`/`tip`, `MenuBar`(다크 메뉴 막대), `SearchPalette`+`filter_items`, `dark_titlebar` |
 | `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` | 테스트. 9절 참조 |
 | `testdata\Example\` | 테스트가 읽는 매크로와 이미지 (트리 형식 예제, `never_matches.png`). 사용자의 `Macros\` 대신 이것을 쓴다 |
@@ -105,6 +105,8 @@ tkinter 편집기를 대체하려고 만드는 중이다. 계획·단계·결정
 | `workspace.py` | 매크로 폴더 위치와 목록. `workspace.MACROS_DIR` 은 부를 때마다 읽는다 (테스트가 바꿔 끼운다) |
 | `graph\items.py`, `graph\view.py` | 노드·연결선 항목 / `GraphScene`(데이터를 직접 고치고 `on_modified` 호출), `GraphView`(이동·확대·연결 끌기, 키·우클릭·끌어다 놓기) |
 | `graph\actions.py` | `GraphActions` (`window.editing`): 추가·삭제·복사/붙여넣기·복제·정렬·찾기·호출 대상 검사·우클릭 메뉴 내용. 고친 뒤 `_commit()` |
+| `properties\form.py` | `PropertyPanel`: 스키마 필드 → 입력 위젯 (`build_field`), 아직 안 들어간 입력 반영(`flush`), forEach·호출 인자 편집 |
+| `properties\condition.py`, `values.py` | 조건 편집기(재귀)와 조건 편집 창 / 칸의 글자 ↔ 저장 값 변환 |
 | `palette.py` | `SearchPalette`: 노드 추가 검색(Tab)과 노드 찾기(Ctrl+F)가 함께 쓰는 팝업 |
 | `panels\library.py`, `project.py`, `log.py` | 매크로 라이브러리·하위 매크로 목록 / 프로젝트 트리와 미리보기 / 실행 로그 |
 | `shared_path.py` | import 경로. 다른 모듈보다 먼저 import 한다. **이 폴더의 모듈 이름은 `Tools\MacroEditor` 것과 겹치면 안 된다** (`qttest` 가 확인) |

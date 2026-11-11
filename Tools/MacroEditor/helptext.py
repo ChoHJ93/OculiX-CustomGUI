@@ -4,7 +4,17 @@
 tkinter 편집기와 Qt 편집기(`Tools\\MacroEditorQt`)가 같은 것을 import 한다.
 """
 
+import re
+
 RECENT_LIMIT = 10
+
+# 검사 메시지 속의 노드 id ("n12"). 노드의 표식과 로그의 바로가기에 쓴다.
+NODE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])n\d+(?![A-Za-z0-9_])")
+
+# 이 머리말로 시작하는 로그 줄은 편집기의 검사 결과다. 그 안의 노드 id 는
+# **지금 열린 매크로** 의 것이라 누르면 그 노드로 갈 수 있다. 실행 로그의
+# "(n12)" 는 호출된 다른 매크로의 노드일 수 있어서 바로가기로 삼지 않는다.
+LINKABLE_PREFIXES = (u"경고: ", u"정의 오류: ", u"이미지 없음: ", u"주의: ")
 
 SHORTCUT_HELP = u"""\
 파일

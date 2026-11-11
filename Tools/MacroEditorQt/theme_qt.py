@@ -73,6 +73,12 @@ QDockWidget > QWidget { font-weight: normal; }
 QMainWindow::separator { background: %(darkest)s; width: 5px; height: 5px; }
 QMainWindow::separator:hover { background: %(accent_dark)s; }
 QStatusBar { background: %(dark)s; color: %(dim)s; }
+QLineEdit, QPlainTextEdit { background: %(light)s; border: 1px solid %(border)s;
+                            border-radius: 2px; padding: 2px 4px; }
+QLineEdit:focus, QPlainTextEdit:focus { border: 1px solid %(accent)s; }
+QGroupBox { border: 1px solid %(border)s; border-radius: 3px; margin-top: 9px;
+            padding-top: 6px; }
+QGroupBox::title { subcontrol-origin: margin; left: 8px; color: %(dim)s; }
 QToolTip { background: %(light)s; color: %(fg)s; border: 1px solid %(border)s;
            padding: 4px 6px; }
 """ % {"border": theme.BORDER, "light": theme.BG_LIGHT, "lighter": theme.BG_LIGHTER,
