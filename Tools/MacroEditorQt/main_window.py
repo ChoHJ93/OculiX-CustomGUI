@@ -32,7 +32,7 @@ import runlog
 import runner
 import schema
 import settings
-import theme
+import colors as theme
 
 import coords
 import scaling_qt

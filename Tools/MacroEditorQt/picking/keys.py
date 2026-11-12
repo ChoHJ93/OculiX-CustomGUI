@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGroupBox,
                                QVBoxLayout)
 
 import keynames
-import theme
+import colors as theme
 
 import theme_qt
 from properties.form import dim_label

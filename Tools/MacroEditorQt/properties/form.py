@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGroupBox,
 import graph_model
 import keynames
 import schema
-import theme
+import colors as theme
 
 import theme_qt
 import workspace

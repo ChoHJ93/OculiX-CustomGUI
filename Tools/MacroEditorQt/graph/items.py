@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QStyle
 
 import graph_model
 import schema
-import theme
+import colors as theme
 
 import theme_qt
 

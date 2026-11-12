@@ -6,7 +6,7 @@ import shared_path  # noqa: F401  (import 경로)
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QPalette
 
-import theme
+import colors as theme
 
 FONT_FAMILY = u"맑은 고딕"
 MONO_FAMILY = "Consolas"

@@ -40,6 +40,7 @@ OculiX 매크로 편집기
    Examples\    예제 원본
    Docs\        매크로 형식 설명 (Macro-Format.md) 등
    Scripts\, _internal\   프로그램 파일 - 지우거나 옮기지 마세요
+   THIRD-PARTY-NOTICES.txt   함께 들어 있는 다른 프로젝트의 소프트웨어와 라이선스
 
    새 버전으로 바꿀 때는 Macros, Logs, layout.json, Runtime 을 남겨 두면 됩니다.
 
@@ -53,3 +54,4 @@ OculiX 매크로 편집기
 
 라이선스는 아직 정해지지 않았습니다. 정해지기 전까지는 별도의 허락 없이 재배포할 수 없습니다.
 OculiX 와 Java 는 각자의 라이선스를 따르며 이 배포본에 들어 있지 않습니다.
+함께 들어 있는 Qt for Python 등 다른 프로젝트의 소프트웨어는 THIRD-PARTY-NOTICES.txt 에 적혀 있습니다.

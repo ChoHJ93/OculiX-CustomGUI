@@ -1,0 +1,48 @@
+함께 들어 있는 다른 프로젝트의 소프트웨어
+==========================================
+
+이 배포본의 _internal 폴더에는 편집기가 쓰는 아래 소프트웨어가 들어 있습니다.
+각자 자기 라이선스를 따릅니다. 편집기 자체의 라이선스와는 별개입니다.
+
+
+1. Qt for Python (PySide6, Shiboken6) 과 Qt 6
+
+   위치      : _internal\PySide6\ , _internal\shiboken6\
+   버전      : PySide6-Essentials 6.12.0 (PyPI 에서 받은 공식 배포본을 고치지 않고 넣었습니다)
+   만든 곳   : The Qt Company Ltd. 와 Qt 프로젝트 기여자들
+   라이선스  : GNU Lesser General Public License v3 (LGPL-3.0-only) 로 사용합니다.
+               (Qt for Python 은 LGPL-3.0 / GPL-2.0 / GPL-3.0 / 상용 중에서 고를 수 있습니다.)
+   라이선스 글 : https://www.gnu.org/licenses/lgpl-3.0.html
+                 https://www.gnu.org/licenses/gpl-3.0.html
+   소스 코드   : https://code.qt.io/cgit/pyside/pyside-setup.git/
+                 https://download.qt.io/official_releases/QtForPython/
+   라이선스 안내 : https://doc.qt.io/qtforpython-6/licenses.html
+
+   LGPL 이 보장하는 권리에 따라, 이 라이브러리를 직접 고친 것이나 다른 버전으로 바꿔 쓸 수
+   있습니다. 라이브러리는 편집기 실행 파일에 합쳐져 있지 않고 위 폴더에 따로 놓여 있으므로,
+   같은 이름의 파일을 바꿔 넣으면 됩니다. 이 배포본은 그렇게 하는 것을 막지 않습니다.
+
+   Qt 안에는 다시 여러 제3자 구성 요소가 들어 있습니다. 목록과 각 라이선스는
+   https://doc.qt.io/qt-6/licenses-used-in-qt.html 에 있습니다.
+
+
+2. Python
+
+   위치      : _internal\ (python3*.dll, base_library.zip 등)
+   만든 곳   : Python Software Foundation
+   라이선스  : Python Software Foundation License Version 2
+   라이선스 글 : https://docs.python.org/3/license.html
+
+
+3. PyInstaller 부트로더
+
+   위치      : 실행 파일의 시작 부분
+   라이선스  : GPL-2.0-or-later 에 부트로더 예외가 붙어 있어, 이것으로 묶은 프로그램에는
+               GPL 이 적용되지 않습니다.
+   라이선스 글 : https://pyinstaller.org/en/stable/license.html
+
+
+들어 있지 않은 것
+
+   Java 와 OculiX 는 이 배포본에 들어 있지 않습니다. 직접 받아서 Runtime 폴더에 넣으며,
+   각자의 라이선스를 따릅니다.

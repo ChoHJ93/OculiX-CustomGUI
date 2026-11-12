@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QLabel, QMenu,
 
 import model
 import schema
-import theme
+import colors as theme
 
 NOTE = u"트리 형식 — [도구 > 그래프로 변환] 으로 노드 편집 가능"
 PICK_STEP = u"단계를 선택하세요."

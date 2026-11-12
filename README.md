@@ -152,8 +152,12 @@
 powershell -ExecutionPolicy Bypass -File Tools\Build\build-release.ps1
 ```
 
-PyInstaller 는 PyPI 에서 받아 저장소 밖의 가상 환경에 설치되며, 편집기 실행에는 쓰이지 않습니다.
-결과는 `dist\` 에 생깁니다. exe 는 시작할 때 관리자 권한을 묻고, `--noadmin` 을 붙여 실행하면 묻지 않습니다.
+배포본에 들어가는 편집기는 Qt 판(`Tools\MacroEditorQt`)입니다. PyInstaller 와 [PySide6](https://doc.qt.io/qtforpython-6/)(버전 고정)는
+PyPI 에서 받아 저장소 밖의 가상 환경에 설치됩니다. 결과는 `dist\` 에 생깁니다 (약 74MB).
+exe 는 시작할 때 관리자 권한을 묻고, `--noadmin` 을 붙여 실행하면 묻지 않습니다.
+
+배포본에는 Qt for Python(LGPL-3.0)이 함께 들어가므로 고지 파일 `THIRD-PARTY-NOTICES.txt` 가 같이 놓입니다.
+**다른 사람에게 건네기 전에** LGPL-3.0 과 GPL-3.0 의 라이선스 전문을 배포본에 넣어야 합니다 (지금은 주소만 적혀 있습니다).
 
 ## 개발
 

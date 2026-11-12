@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QGroupBox,
                                QVBoxLayout, QWidget)
 
 import graph_model
-import theme
+import colors as theme
 
 import scaling_qt
 from dialogs import ok_cancel

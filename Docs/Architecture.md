@@ -88,6 +88,7 @@
 | `envcheck.py` | 실행 환경 점검 (`run_checks`: Python, Java, JAR, 프로젝트 파일, 화면보호기, 권한)과 점검 창 (`show`). 읽기만 한다 |
 | `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`). tkinter 비의존 |
 | `keynames.py` | OculiX 키 이름 60개, 조합키, `describe`. 두 편집기의 키 선택 창이 함께 쓴다. 화면 도구 비의존 |
+| `colors.py`, `textsearch.py` | 색 상수 / 목록을 글자로 거르는 규칙(`filter_items`). 화면 도구 비의존. `theme.py` 와 `widgets.py` 가 다시 내보내고, Qt 편집기는 이쪽을 직접 쓴다 (tkinter 를 불러오지 않으려고) |
 | `helptext.py` | 두 편집기가 함께 쓰는 긴 글과 상수 (`SHORTCUT_HELP`, `RECENT_LIMIT`, `NODE_ID_RE`, `LINKABLE_PREFIXES`). 화면 도구 비의존 |
 | `widgets.py` | 공용 위젯: `Tooltip`/`tip`, `MenuBar`(다크 메뉴 막대), `SearchPalette`+`filter_items`, `dark_titlebar` |
 | `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` | 테스트. 9절 참조 |
@@ -131,8 +132,8 @@ tkinter 편집기를 대체하려고 만드는 중이다. 계획·단계·결정
 | 위치 | 책임 |
 |---|---|
 | `Examples\<이름>\macro.json` | 함께 배포하는 예제. 편집기 [파일 > 예제 매크로 열기] (`open_example`) 가 `Macros\` 로 **복사한 뒤** 연다. 같은 이름이 있으면 덮어쓰지 않고 있는 것을 연다. 입력을 보내는 노드를 넣지 않는다 (`guitest` 가 확인) |
-| `Tools\Build\build-release.ps1` | Python 없이 도는 배포본 빌드 (PyInstaller, 폴더형). 저장소 밖 가상환경에 설치하고 `dist\OculixMacroEditor\` 와 zip 을 만든다. `build\`, `dist\` 는 git 제외 |
-| `Tools\Build\release-files\` | 배포본에만 들어가는 안내문 (`README.txt`, `Runtime\README.txt`) |
+| `Tools\Build\build-release.ps1` | Python 없이 도는 배포본 빌드 (PyInstaller, 폴더형). **Qt 편집기(`MacroEditorQt\app.py`)를 묶는다** — tkinter 는 빼고, 쓰지 않는 Qt 파일을 덜어낸다. 저장소 밖 가상환경에 설치하고 `dist\OculixMacroEditor\` 와 zip 을 만든다. `build\`, `dist\` 는 git 제외 |
+| `Tools\Build\release-files\` | 배포본에만 들어가는 안내문 (`README.txt`, `Runtime\README.txt`, `THIRD-PARTY-NOTICES.txt`) |
 | `README.md` | 받는 사람용 설치·첫 실행 안내. 메뉴·노드 이름을 적었으므로 그 이름을 바꾸면 여기도 고친다 |
 
 ### Scripts\Tests — 검증용 `.sikuli` 와 테스트 대상 창

@@ -3,7 +3,7 @@
 
 노드 추가(Tab)와 노드 찾기(Ctrl+F)가 함께 쓴다. Enter 나 클릭으로 고르면
 `on_pick(값)` 을 부르고 닫힌다. Esc 를 누르거나 다른 곳을 누르면 그냥 닫힌다.
-걸러내는 규칙은 tkinter 편집기와 같은 `widgets.filter_items` 다.
+걸러내는 규칙은 tkinter 편집기와 같은 `textsearch.filter_items` 다.
 """
 
 import shared_path  # noqa: F401
@@ -13,8 +13,8 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QFrame, QLabel, QLineEdit, QListWidget,
                                QVBoxLayout)
 
-import theme
-from widgets import filter_items
+import colors as theme
+from textsearch import filter_items
 
 WIDTH = 400
 ROWS = 12

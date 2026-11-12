@@ -4,10 +4,11 @@
 #
 # What it does
 #   1. Creates a virtual environment OUTSIDE the repository and installs the
-#      pinned PyInstaller from PyPI into it. The editor itself never needs
-#      PyInstaller; it is a build-time tool only.
-#   2. Freezes Tools\MacroEditor\macro_editor.py as a folder build (onedir,
-#      no console).
+#      pinned PyInstaller and the pinned PySide6 (Tools\MacroEditorQt\requirements.txt) from PyPI into it. PyInstaller is a build-time tool
+#      only; PySide6 is the one package the editor itself uses.
+#   2. Freezes the Qt editor, Tools\MacroEditorQt\app.py, as a folder build
+#      (onedir, no console). tkinter is left out on purpose: the Qt editor does
+#      not use it, and one leftover lazy import would otherwise pull in Tcl/Tk.
 #   3. Puts the files the editor needs at run time next to the exe: the engine
 #      scripts (Java reads them from disk), examples and documents.
 #   4. Zips the folder.
@@ -56,8 +57,9 @@ if (-not (Test-Path -LiteralPath $venvPython)) {
     & $Python -m venv $Venv
     Check-Exit 'python -m venv'
 }
-Step "Installing PyInstaller $PyInstallerVersion from PyPI"
-& $venvPython -m pip install --disable-pip-version-check --quiet "pyinstaller==$PyInstallerVersion"
+Step "Installing PyInstaller $PyInstallerVersion and the pinned PySide6 from PyPI"
+& $venvPython -m pip install --disable-pip-version-check --quiet "pyinstaller==$PyInstallerVersion" `
+    -r (Join-Path $root 'Tools\MacroEditorQt\requirements.txt')
 Check-Exit 'pip install'
 
 # ---------------------------------------------------------------- 2. freeze
@@ -65,13 +67,16 @@ Step 'Freezing the editor'
 $pyiDist = Join-Path $work 'pyi-dist'
 & $venvPython -m PyInstaller --noconfirm --clean --windowed --onedir `
     --name $frozenName `
+    --paths (Join-Path $root 'Tools\MacroEditorQt') `
     --paths (Join-Path $root 'Tools\MacroEditor') `
     --paths (Join-Path $root 'Scripts\Common') `
+    --exclude-module tkinter `
+    --exclude-module _tkinter `
     --distpath $pyiDist `
     --workpath (Join-Path $work 'pyi-work') `
     --specpath $work `
     --log-level WARN `
-    (Join-Path $root 'Tools\MacroEditor\macro_editor.py')
+    (Join-Path $root 'Tools\MacroEditorQt\app.py')
 Check-Exit 'PyInstaller'
 
 # ---------------------------------------------------------------- 3. assemble
@@ -112,10 +117,12 @@ Get-ChildItem -LiteralPath (Join-Path $root 'Examples') -Directory | ForEach-Obj
 New-Item -ItemType Directory -Force -Path (Join-Path $out 'Logs') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $out 'Runtime') | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'release-files\README.txt') -Destination $out
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'release-files\THIRD-PARTY-NOTICES.txt') -Destination $out
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'release-files\Runtime-README.txt') `
     -Destination (Join-Path $out 'Runtime\README.txt')
 
-$required = @($exeName, '_internal', 'Scripts\Common\macro_engine.py',
+$required = @($exeName, '_internal', '_internal\PySide6', 'THIRD-PARTY-NOTICES.txt',
+              'Scripts\Common\macro_engine.py',
               'Scripts\Common\graph_model.py',
               'Scripts\Runner\RunMacro.sikuli\RunMacro.py',
               'Scripts\Tests\CaptureRegion.sikuli\CaptureRegion.py',
@@ -125,6 +132,31 @@ foreach ($item in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $out $item))) {
         throw "Release folder is missing: $item"
     }
+}
+
+# Trim what the editor never loads. Everything removed here sits inside the
+# folder this script has just assembled.
+#   opengl32sw.dll  software OpenGL fallback (20 MB). The editor draws with the
+#                   raster engine only - no QtQuick, no OpenGL widgets.
+#   translations    keep Korean; the editor installs qtbase_ko and nothing else.
+$qt = Join-Path $out '_internal\PySide6'
+$softwareGl = Join-Path $qt 'opengl32sw.dll'
+if (Test-Path -LiteralPath $softwareGl) { Remove-Item -LiteralPath $softwareGl -Force }
+$translations = Join-Path $qt 'translations'
+if (Test-Path -LiteralPath $translations) {
+    Get-ChildItem -LiteralPath $translations -File |
+        Where-Object { $_.Name -notlike '*_ko.qm' } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+    if (-not (Test-Path -LiteralPath (Join-Path $translations 'qtbase_ko.qm'))) {
+        throw 'Release folder is missing the Korean Qt translation (qtbase_ko.qm)'
+    }
+}
+
+# The Qt editor must not drag Tcl/Tk along (see the header).
+$leftover = @(Get-ChildItem -LiteralPath (Join-Path $out '_internal') |
+    Where-Object { $_.Name -match '^(_tcl_data|_tk_data|tcl|tk|tcl8|_tkinter.*|tcl\d+t?\.dll|tk\d+t?\.dll)$' })
+if ($leftover.Count -gt 0) {
+    throw "Tcl/Tk was bundled: $($leftover.Name -join ', ')"
 }
 
 # ---------------------------------------------------------------- 4. zip

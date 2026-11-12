@@ -190,6 +190,27 @@ Python 없이 도는 배포본(`Tools\Build\build-release.ps1`)을 만들 때만
 결과       : dist\OculixMacroEditor\ 25.9MB, zip 11.3MB
 ```
 
+**2026-11-12 — 배포본의 편집기를 Qt 판으로 바꿨다** (`Tools\MacroEditorQt\app.py` 를 묶는다).
+
+```text
+추가 설치  : PySide6-Essentials 6.12.0, shiboken6 6.12.0   (PyPI, requirements.txt 로 버전 고정)
+결과       : dist\OculixMacroEditor\ 74MB   (Qt 라이브러리가 대부분. opengl32sw.dll 20MB 와
+             한국어 외 번역 파일은 빌드 스크립트가 뺀다. 빼기 전에는 100MB)
+들어 있지 않은 것 : tkinter / Tcl / Tk  (빌드 스크립트가 섞였는지 확인하고, 섞였으면 실패한다)
+```
+
+* Qt 판 exe 는 **DPI 를 인식한다** (Qt 가 시작할 때 모니터별 DPI 인식으로 바꾼다). 아래의
+  "DPI 비인식" 기록은 tkinter 판 exe 에 대한 것이다. Qt 판의 좌표 처리는 `Docs\Qt-Migration.md` 8절.
+* Qt 판에서 확인한 것: exe 가 `--noadmin --shot` 으로 떠서 `Examples\FirstMacro` 를 열고 화면을
+  저장한 뒤 정상 종료(코드 0). 환경 점검이 "이상 없음" (Java 를 `JAVA_HOME` 에서 찾음).
+  설정 파일은 `OCULIX_EDITOR_SETTINGS` 로 격리해서 배포 폴더에 남긴 것이 없다.
+* Qt 판에서 **확인하지 않은 것**: exe 에서 F5 로 매크로를 실제 실행하는 것, 화면 집기와 캡처,
+  UAC 재실행 경로(승인·거절), Python 이 없는 다른 PC 에서의 실행, 백신 오탐 여부. exe 는 서명되지 않았다.
+* **LGPL 고지**: `THIRD-PARTY-NOTICES.txt` 를 함께 넣는다. 라이선스 전문(LGPL-3.0, GPL-3.0)은 아직
+  넣지 않았다 — 주소만 있다. 공개 배포 전에 전문 파일을 `release-files\` 에 추가해야 한다.
+
+아래는 2026-11-10 의 tkinter 판 기록이다.
+
 * 패키지 해시는 고정하지 않았다 (버전만 고정). pip 가 PyPI 에서 받은 그대로다.
 * exe 의 매니페스트는 pythonw.exe 와 같다 (`asInvoker`, DPI 설정 없음). 띄워서 잰 값도
   `GetProcessDpiAwareness` = 0 (비인식) 으로, 편집기 좌표 계산의 전제와 맞는다.

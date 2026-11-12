@@ -13,27 +13,8 @@ import tkinter as tk
 from tkinter import ttk
 
 
-# ------------------------------------------------------------------ 팔레트
-
-BG_DARKEST = "#151519"     # 캔버스, 로그 등 가장 어두운 바닥
-BG_DARK = "#1c1c21"        # 패널 바닥
-BG = "#232329"             # 기본 창 배경
-BG_LIGHT = "#2b2b33"       # 입력 위젯, 카드
-BG_LIGHTER = "#35353f"     # hover
-BORDER = "#3a3a45"
-
-FG = "#e6e6ec"             # 기본 글자
-FG_DIM = "#9a9aa8"         # 보조 글자
-FG_FAINT = "#6e6e7c"       # 더 흐린 글자
-
-ACCENT = "#4c9aff"         # 선택/포커스
-ACCENT_DARK = "#2f6dbf"
-OK = "#5fd18c"
-WARN = "#ffcc55"
-ERR = "#ff7b72"
-
-SELECT_BG = "#2f4a6d"
-SELECT_FG = "#ffffff"
+# 색 상수는 화면 도구와 무관한 colors 에 있다 (Qt 편집기와 함께 쓴다).
+from colors import (BG_DARKEST, BG_DARK, BG, BG_LIGHT, BG_LIGHTER, BORDER, FG, FG_DIM, FG_FAINT, ACCENT, ACCENT_DARK, OK, WARN, ERR, SELECT_BG, SELECT_FG)  # noqa: F401
 
 FONT = ("맑은 고딕", 9)
 FONT_BOLD = ("맑은 고딕", 9, "bold")

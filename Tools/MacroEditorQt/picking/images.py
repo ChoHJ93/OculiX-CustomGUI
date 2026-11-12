@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
                                QVBoxLayout)
 
 import graph_model
-import theme
+import colors as theme
 
 from properties.form import dim_label
 

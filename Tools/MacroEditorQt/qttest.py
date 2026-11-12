@@ -36,7 +36,7 @@ import graph_model  # noqa: E402
 import main_window  # noqa: E402
 import runlog as editor_runlog  # noqa: E402
 import settings as editor_settings  # noqa: E402
-import theme  # noqa: E402
+import colors as theme  # noqa: E402
 import theme_qt  # noqa: E402
 import workspace  # noqa: E402
 from graph.items import NodeItem, WireItem  # noqa: E402,F401
@@ -3338,6 +3338,48 @@ reopen("GraphDemo")
 shutil.rmtree(os.path.join(MACROS_TEST, "RunDemo"), ignore_errors=True)
 window.library.refresh()
 window.project.refresh()
+
+
+# ---------------------------------------------------------------------------
+section(u"배포본 (실행 파일)")
+
+import colors as shared_colors  # noqa: E402
+import textsearch  # noqa: E402
+
+check(u"Qt 편집기는 tkinter 를 불러오지 않는다 (배포본에 Tcl/Tk 를 넣지 않는다)",
+      "tkinter" not in sys.modules and "_tkinter" not in sys.modules)
+check(u"색은 화면 도구와 무관한 모듈에서 온다",
+      main_window.theme is shared_colors and theme_qt.theme is shared_colors
+      and os.path.dirname(os.path.abspath(shared_colors.__file__))
+      == shared_path.EDITOR_TK)
+check(u"검색 규칙도 화면 도구와 무관한 모듈에서 온다",
+      textsearch.filter_items([(u"이미지 클릭", u"마우스", 1), (u"대기", u"", 2)],
+                              u"클릭") == [(u"이미지 클릭", u"마우스", 1)])
+check(u"소스로 띄울 때는 관리자 권한을 다시 묻지 않는다",
+      not qt_app.needs_elevation([], frozen=False, is_admin=False))
+check(u"실행 파일은 일반 권한이면 관리자 권한으로 다시 띄운다",
+      qt_app.needs_elevation([], frozen=True, is_admin=False)
+      and not qt_app.needs_elevation([], frozen=True, is_admin=True))
+check(u"--noadmin 이면 묻지 않는다",
+      not qt_app.needs_elevation([qt_app.NOADMIN_ARG], frozen=True, is_admin=False))
+check(u"다시 띄운 쪽은 또 묻지 않는다 (--elevated)",
+      not qt_app.needs_elevation([qt_app.ELEVATED_ARG], frozen=True, is_admin=False))
+check(u"Qt 가 그리는 글(예/아니요 등)을 한국어로",
+      qt_app.install_korean(app) and app._korean is not None
+      and app.translate("QPlatformTheme", "Cancel") == u"취소",
+      app.translate("QPlatformTheme", "Cancel"))
+_build = os.path.join(workspace.PROJECT, "Tools", "Build", "build-release.ps1")
+with open(_build, "rb") as _handle:
+    _script = _handle.read()
+check(u"빌드 스크립트는 ASCII (PowerShell 5.1 이 BOM 없는 파일을 ANSI 로 읽는다)",
+      all(byte < 128 for byte in _script))
+check(u"빌드 스크립트가 Qt 편집기를 묶고 tkinter 를 뺀다",
+      b"MacroEditorQt\\app.py" in _script and b"--exclude-module tkinter" in _script
+      and b"THIRD-PARTY-NOTICES.txt" in _script)
+check(u"고정한 PySide6 버전이 고지 파일의 버전과 같다",
+      _pinned is not None and (u"PySide6-Essentials %s" % _pinned) in open(
+          os.path.join(os.path.dirname(_build), "release-files",
+                       "THIRD-PARTY-NOTICES.txt"), encoding="utf-8").read())
 
 
 # ---------------------------------------------------------------------------

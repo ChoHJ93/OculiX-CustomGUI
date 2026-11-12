@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMenu, QPushButton,
                                QWidget)
 
 import graph_model
-import theme
+import colors as theme
 
 import workspace
 

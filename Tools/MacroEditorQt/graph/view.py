@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QApplication, QGraphicsScene, QGraphicsView,
                                QMenu)
 
 import graph_model
-import theme
+import colors as theme
 
 from graph.items import NodeItem, WireItem
 
