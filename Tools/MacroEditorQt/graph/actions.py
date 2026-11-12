@@ -403,7 +403,7 @@ class GraphActions(object):
         # 노드를 하나만 골랐을 때만. 여러 개면 어디서 시작할지 모호하다.
         if count == 1:
             entries += [(u"이 노드부터 실행 (Shift+F5)",
-                         lambda: window.not_yet(u"선택한 노드부터 실행")), None]
+                         lambda: window.runs.run(start_node=node_id)), None]
         entries.append((u"시작 노드로 지정", lambda: self.set_entry(node_id)))
         entries.append((u"사용 안 함으로" if node.get("enabled") is not False
                         else u"다시 사용", lambda: self.toggle_enabled(node_id)))

@@ -44,6 +44,11 @@ from graph.view import MACRO_REF_MIME  # noqa: E402
 
 editor_runlog.LOG_DIR = os.path.join(_tmp, "Runs")
 editor_runlog.LATEST = os.path.join(editor_runlog.LOG_DIR, "latest.log")
+# [이어서 실행] 기록과 일시정지 신호도 사용자의 Logs\ 가 아니라 임시 폴더에 둔다.
+# 실행을 시작하면 기록을 지우므로, 돌려놓지 않으면 사용자의 실패 기록이 사라진다.
+import runner as editor_runner  # noqa: E402
+editor_runner.RESUME_FILE = os.path.join(_tmp, "resume.json")
+editor_runner.PAUSE_FILE = os.path.join(_tmp, "pause.flag")
 
 # 테스트가 보는 매크로 폴더. 저장소에 든 testdata 로 임시 폴더를 채워서 쓴다.
 # 사용자의 Macros\ 에 무엇이 있든 결과가 같고, 그 폴더를 건드릴 일도 없다.
@@ -123,6 +128,53 @@ def read_json(path):
         return json.loads(handle.read().decode("utf-8"))
 
 
+class FakeJob(object):
+    """실행 프로세스 대신. 테스트가 줄과 종료를 직접 보낸다."""
+
+    def __init__(self, macro_path, on_line, on_done, start_node, resume):
+        self.macro_path = macro_path
+        self.on_line, self.on_done = on_line, on_done
+        self.start_node, self.resume = start_node, resume
+        self.running = True
+        self.cancelled = False
+        self.pause_ok = True
+        self.calls = []
+
+    def is_running(self):
+        return self.running
+
+    def stop(self):
+        self.cancelled = True
+        self.calls.append("stop")
+
+    def pause(self):
+        self.calls.append("pause")
+        return self.pause_ok
+
+    def unpause(self):
+        self.calls.append("unpause")
+
+    def finish(self, code):
+        self.running = False
+        self.on_done(code)
+
+
+class FakeHotkey(object):
+
+    def __init__(self, owner, on_press):
+        self.owner, self.on_press = owner, on_press
+        self.active = False
+        self.error = None
+
+    def start(self):
+        self.active = self.owner.hotkey_ok
+        self.error = None if self.active else u"다른 프로그램이 이미 이 키를 쓰고 있습니다"
+        return self.active
+
+    def stop(self):
+        self.active = False
+
+
 class Answers(object):
     """대화상자 대신 미리 정한 답을 준다. 무엇을 물었는지 적어 둔다."""
 
@@ -143,6 +195,17 @@ class Answers(object):
         self.capture_ok = True          # capture_file 이 성공하는가
         self.oculix_rgb = None          # read_pixel_oculix 의 답
         self.picks = []                 # 무엇을 집으려 했나
+        # 실행. 프로세스, 전역 단축키, Windows 알림, 소리를 실제로 쓰지 않는다.
+        self.jobs = []
+        self.hotkey_ok = True
+        self.notes = []
+        self.beeps = []
+        runs = window.runs
+        runs.start_job = self._start_job
+        runs.make_hotkey = lambda on_press: FakeHotkey(self, on_press)
+        runs.notify = lambda title, message, on_error=None: \
+            self.notes.append((title, message))
+        runs.beep = self.beeps.append
         picking = window.picking
         picking.settle = lambda _msec: None
         picking.ask_point = lambda: self._pick("point", self.point)
@@ -173,6 +236,12 @@ class Answers(object):
         if isinstance(self.yes, list):
             return self.yes.pop(0) if self.yes else False
         return self.yes
+
+    def _start_job(self, macro_path, on_line, on_done, start_node=None,
+                   resume=False):
+        job = FakeJob(macro_path, on_line, on_done, start_node, resume)
+        self.jobs.append(job)
+        return job
 
     def _pick(self, kind, value):
         self.picks.append(kind)
@@ -295,20 +364,18 @@ check(u"시작할 때 환경 점검 결과를 로그에 남김", len(window.log.
       u"%d줄" % len(window.log.texts()))
 check(u"화면 정보 줄", any(t.startswith(u"화면: ") for t in window.log.texts()))
 
-_pending_before = len(window.log.texts())
+window.env_results = []             # 이 PC 에 Java 가 있든 없든 결과가 같게
+answers.text = None
+answers.asked = []
 window.actions_by_name[u"실행"].trigger()
-check(u"아직 옮기지 않은 동작은 그렇다고 알린다",
-      u"아직" in window.status_text
-      and len(window.log.texts()) == _pending_before + 1
-      and u"7단계" in window.log.texts()[-1], window.status_text)
-_known = set(main_window.PENDING)
-check(u"PENDING 표에 없는 이름으로 미루지 않음",
-      all(name in _known for name in (
-          u"실행", u"중지", u"이어서 실행", u"일시정지 / 재개")))
+check(u"저장하지 않은 매크로는 실행 전에 저장하라고 알리고 돌리지 않음",
+      answers.kinds()[:1] == ["info"] and answers.jobs == [])
+check(u"미뤄 둔 동작이 없음", main_window.PENDING == {})
 check(u"2단계까지의 동작은 모두 옮겨졌다",
       not [n for n, p in main_window.PENDING.items() if p <= 2],
       u"%r" % ([n for n, p in main_window.PENDING.items() if p <= 2],))
-skip(u"아직 옮기지 않은 동작 %d개" % len(main_window.PENDING),
+if main_window.PENDING:
+  skip(u"아직 옮기지 않은 동작 %d개" % len(main_window.PENDING),
      u"단계별: %s" % u", ".join(
          u"%d단계 %d" % (p, sum(1 for v in main_window.PENDING.values() if v == p))
          for p in sorted(set(main_window.PENDING.values()))))
@@ -3038,6 +3105,237 @@ document.macro.dirty = False
 reopen("GraphDemo")
 for _name in ("PickDemo", "ImgUser"):
     shutil.rmtree(os.path.join(MACROS_TEST, _name), ignore_errors=True)
+window.library.refresh()
+window.project.refresh()
+
+
+# ---------------------------------------------------------------------------
+section(u"실행")
+
+import run_control  # noqa: E402
+
+runs = window.runs
+buttons = window.tool_buttons
+
+
+def states():
+    return tuple(buttons[k].isEnabled() for k in ("run", "stop", "pause", "resume"))
+
+
+def write_resume(macro_path, name=u"나침반 대기"):
+    _write(editor_runner.RESUME_FILE, {
+        "macro": macro_path, "failedName": name, "savedAt": "2026-11-11 10:00:00",
+        "reason": u"이미지를 찾지 못함",
+        "failedAt": [{"enter": "loop", "macro": "RunDemo", "node": "n2", "done": 1},
+                     {"node": "n3"}]})
+
+
+_write(macro_file("RunDemo"), _graph(u"실행 예시", 3))
+_data = reopen("RunDemo")
+window.env_results = []
+answers.yes = True
+answers.jobs = []
+check(u"실행 전: 실행만 켜져 있음", states() == (True, False, False, False),
+      u"%r" % (states(),))
+check(u"실행 중이 아니면 중지·일시정지는 아무 일도 하지 않음",
+      not runs.stop() and not runs.toggle_pause())
+
+document.graph.node("n1")["message"] = u"치던 값 대신"
+window.scene.select_ids(["n2"])
+app.processEvents()
+window.properties.widget_for("message").setText(u"Enter 안 친 값")
+_mark = len(window.log.texts())
+check(u"실행 (F5)", window.actions_by_name[u"실행"].trigger() is None
+      and len(answers.jobs) == 1 and runs.is_running())
+_job = answers.jobs[0]
+check(u"실행 전에 칸에 치던 값까지 저장한다",
+      [n["message"] for n in read_json(macro_file("RunDemo"))["nodes"]][1]
+      == u"Enter 안 친 값" and not document.dirty)
+check(u"저장한 그 파일을 처음부터 돌린다",
+      _job.macro_path == macro_file("RunDemo") and _job.start_node is None
+      and not _job.resume)
+check(u"실행 중: 중지·일시정지만 켜짐", states() == (False, True, True, False),
+      u"%r" % (states(),))
+check(u"실행 중에는 전역 F6 을 등록", runs.hotkey is not None and runs.hotkey.active)
+check(u"검사 결과와 실행 머리말이 로그에 남음",
+      any(u"검사 통과" in t for t in window.log.texts()[_mark:])
+      and any(t.startswith(u"===== 실행: ") for t in window.log.texts()[_mark:]))
+check(u"실행 중에 또 누르면 겹쳐 돌지 않음", not runs.run() and len(answers.jobs) == 1)
+_log_path = runs.runlog.path
+check(u"실행 로그 파일을 임시 폴더에 엶",
+      _log_path.startswith(_tmp) and os.path.isfile(_log_path))
+
+_job.on_line(u"[1] 로그 출력 (n1)")
+_job.on_line(u"[error] 이미지를 찾지 못했습니다 (n2)")
+app.processEvents()
+check(u"실행기의 출력이 로그 패널에 오고 오류 줄은 빨갛게",
+      window.log.lines[-2] == (u"[1] 로그 출력 (n1)", None)
+      and window.log.lines[-1][1] == "err", u"%r" % (window.log.lines[-2:],))
+check(u"실행 로그의 노드 id 는 바로가기가 아님 (호출된 매크로의 노드일 수 있다)",
+      main_window.LogPanel is not None
+      and __import__("panels.log", fromlist=["x"]).link_spans(
+          u"[1] 로그 출력 (n1)") == [])
+
+check(u"일시정지 요청", runs.toggle_pause() and runs.paused
+      and _job.calls[-1] == "pause"
+      and buttons["pause"].text() == run_control.UNPAUSE_LABEL
+      and u"요청" in window.status_text)
+_job.on_line(u"%s 노드 n2 앞에서 멈췄습니다" % graph_model.PAUSED_MARK)
+app.processEvents()
+check(u"엔진이 실제로 멈추면 상태줄과 소리로 알림",
+      u"일시정지됨" in window.status_text and answers.beeps == [880])
+runs.hotkey.on_press()
+app.processEvents()
+check(u"전역 F6 으로 재개", not runs.paused and _job.calls[-1] == "unpause"
+      and buttons["pause"].text() == run_control.PAUSE_LABEL)
+_job.on_line(u"%s 이어서 진행합니다" % graph_model.RESUMED_MARK)
+app.processEvents()
+check(u"재개를 소리로 알림", answers.beeps == [880, 660]
+      and window.status_text == u"실행 중...")
+_job.pause_ok = False
+check(u"일시정지를 요청하지 못하면 알리고 상태를 바꾸지 않음",
+      not runs.toggle_pause() and not runs.paused
+      and u"요청하지 못했습니다" in window.status_text)
+
+answers.notes = []
+_job.finish(0)
+app.processEvents()
+check(u"정상 종료: 버튼이 돌아오고 F6 을 놓아 줌",
+      states()[:3] == (True, False, False) and not runs.is_running()
+      and not runs.hotkey.active and window.status_text == u"정상 종료")
+check(u"끝나면 로그 파일을 닫고 위치를 알림",
+      runs.runlog is None
+      and any(_log_path in t for t in window.log.texts()[-3:]))
+with open(_log_path, encoding="utf-8") as _handle:
+    _logged = _handle.read()
+check(u"로그 파일에 실행기의 출력과 결과가 남음",
+      u"이미지를 찾지 못했습니다 (n2)" in _logged and u"exit 0" in _logged)
+check(u"끝났다고 Windows 알림",
+      answers.notes == [(u"OculiX 매크로 — 실행 예시", u"정상 종료")],
+      u"%r" % (answers.notes,))
+
+window.scene.select_ids(["n3"])
+app.processEvents()
+check(u"고른 노드부터 실행 (Shift+F5)",
+      runs.run_from_selected() and answers.jobs[-1].start_node == "n3"
+      and any(u"시작 노드: n3" in t for t in window.log.texts()[-4:])
+      and u"선택 노드부터" in window.status_text)
+write_resume(macro_file("RunDemo"))
+answers.notes = []
+answers.jobs[-1].finish(1)
+app.processEvents()
+check(u"실패로 끝나면 이유를 알리고 [이어서 실행] 이 켜짐",
+      states() == (True, False, False, True)
+      and u"실패로 중단" in window.status_text
+      and buttons["resume"].text() == u"⏭ 이어서: 나침반 대기"
+      and answers.notes[-1][1] == u"단계 실패로 중단", buttons["resume"].text())
+window.scene.select_ids(["n1", "n2"])
+app.processEvents()
+check(u"노드를 여럿 고르면 어디서 시작할지 모르므로 돌리지 않음",
+      not runs.run_from_selected() and u"하나만" in window.status_text)
+window.scene.select_ids(["n2"])
+app.processEvents()
+_entries = editing.node_menu("n2", (0, 0))
+[e for e in _entries if e and e[0].startswith(u"이 노드부터 실행")][0][1]()
+check(u"노드 우클릭 [이 노드부터 실행]", answers.jobs[-1].start_node == "n2")
+answers.jobs[-1].finish(1)
+app.processEvents()
+
+# 방금 처음부터 돌린 실행이 낡은 기록을 지웠다. 이번 실패의 기록을 다시 둔다.
+write_resume(macro_file("RunDemo"))
+runs.refresh_resume_button()
+answers.yes = False
+answers.asked = []
+_count = len(answers.jobs)
+check(u"이어서 실행은 어디서부터인지 보여 주고 묻는다",
+      not runs.resume() and len(answers.jobs) == _count
+      and u"RunDemo 반복(n2) 2회째" in answers.asked[-1][2]
+      and u"나침반 대기" in answers.asked[-1][2], answers.asked[-1][2])
+answers.yes = True
+check(u"이어서 실행 (Ctrl+F5)", runs.resume() and answers.jobs[-1].resume
+      and os.path.isfile(editor_runner.RESUME_FILE)
+      and u"이어서" in window.status_text)
+check(u"중지", runs.stop() and answers.jobs[-1].calls[-1] == "stop")
+answers.notes = []
+answers.jobs[-1].finish(1)
+app.processEvents()
+check(u"중지한 실행은 실패가 아니라 중지로 알림",
+      window.status_text == u"중지했습니다" and answers.notes[-1][1] == u"중지했습니다")
+check(u"처음부터 다시 돌리면 낡은 실패 기록을 지움",
+      runs.run() and not os.path.exists(editor_runner.RESUME_FILE))
+answers.jobs[-1].finish(0)
+app.processEvents()
+check(u"성공하면 [이어서 실행] 이 꺼짐", states() == (True, False, False, False)
+      and buttons["resume"].text() == run_control.RESUME_LABEL)
+check(u"이어서 실행할 기록이 없으면 알림",
+      not runs.resume() and u"위치가 없습니다" in window.status_text)
+
+write_resume(macro_file("GraphDemo"))
+runs.refresh_resume_button()
+check(u"다른 매크로의 실패 기록으로는 켜지지 않음", not buttons["resume"].isEnabled())
+reopen("GraphDemo")
+check(u"그 매크로를 열면 켜짐", buttons["resume"].isEnabled())
+_data = reopen("RunDemo")
+os.remove(editor_runner.RESUME_FILE)
+
+window.env_results = [{"key": "java", "label": "Java", "status": "err",
+                       "detail": u"찾지 못했습니다", "hint": u""}]
+_count = len(answers.jobs)
+check(u"환경이 안 되면 돌리지 않고 환경 점검 창을 띄움",
+      not runs.run() and len(answers.jobs) == _count
+      and u"환경 점검" in window.status_text
+      and window.env_dialog is not None and window.env_dialog.isVisible())
+window.env_dialog.close()
+window.env_results = []
+
+document.graph.node("n1").pop("message", None)
+document.graph.links[:] = []
+document.graph.nodes.append({"type": "waitImage", "id": "bad", "ui": {"x": 0, "y": 300}})
+document.mark_dirty()
+answers.yes = False
+answers.asked = []
+check(u"검사에서 문제가 나오면 그래도 돌릴지 묻는다",
+      not runs.run() and len(answers.jobs) == _count
+      and (u"문제 발견" in [e[1] for e in answers.asked if e[0] == "yes_no"]))
+answers.yes = True
+check(u"승낙하면 돌린다", runs.run() and len(answers.jobs) == _count + 1)
+answers.hotkey_ok = False
+answers.jobs[-1].finish(2)
+app.processEvents()
+check(u"그 밖의 종료 코드는 숫자로 알림", u"exit 2" in window.status_text)
+window.config["notify_on_done"] = False
+answers.notes = []
+_mark = len(window.log.texts())
+runs.run()
+check(u"전역 F6 을 못 쓰면 대신 쓸 방법을 알림",
+      any(u"전역 단축키 F6" in t and u"툴바 버튼" in t
+          for t in window.log.texts()[_mark:]))
+answers.jobs[-1].finish(0)
+app.processEvents()
+check(u"알림을 꺼 두면 띄우지 않음", answers.notes == [])
+window.config["notify_on_done"] = True
+answers.hotkey_ok = True
+
+runs.run()
+_job = answers.jobs[-1]
+_open_log = runs.runlog.path
+answers.yes = False
+answers.asked = []
+window.close()
+check(u"실행 중에 닫으려 하면 묻고, 거절하면 계속 돈다",
+      window.isVisible() and _job.calls == [] and runs.is_running()
+      and answers.asked[-1][1] == u"실행 중")
+_job.finish(0)
+app.processEvents()
+check(u"실행 메뉴가 실제 동작에 이어짐",
+      all(window.actions_by_name[k].isEnabled()
+          for k in (u"실행", u"선택한 노드부터 실행", u"일시정지 / 재개", u"중지")))
+check(u"7단계까지의 동작은 모두 옮겨졌다", main_window.PENDING == {})
+answers.yes = True
+answers.save = "discard"
+document.macro.dirty = False
+reopen("GraphDemo")
+shutil.rmtree(os.path.join(MACROS_TEST, "RunDemo"), ignore_errors=True)
 window.library.refresh()
 window.project.refresh()
 

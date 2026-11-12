@@ -112,6 +112,7 @@ tkinter 편집기를 대체하려고 만드는 중이다. 계획·단계·결정
 | `picking\overlay.py`, `screen.py` | 화면을 덮고 클릭·드래그를 받는 창 (`PickSession`) / 픽셀 색·그 자리의 창 읽기 (Win32 물리 좌표 변환 포함) |
 | `picking\actions.py` | `PickActions` (`window.picking`): 속성 패널의 [찍기]·[드래그]·[캡처]·[선택] 이 부르는 동작, 찍은 값 → 기준 좌표 변환, 좌표계 대조 |
 | `picking\images.py`, `keys.py` | 이미지 선택 창과 `scan_images` / 키 선택 창과 Qt 키 → OculiX 키 이름 |
+| `run_control.py` | `RunControl` (`window.runs`): 실행·중지·일시정지·이어서 실행, 실행기 출력 받기(시그널), 전역 F6, 실행 로그 파일, 종료 알림 |
 | `image_files.py` | `ImageFiles` (`window.images`): 이미지 지정·이름 변경·삭제, 사용처 찾기 |
 | `scaling_qt.py` | 해상도 대응의 지금 상태(기준 창의 현재 크기)와 검사 경고 |
 | `tree_view.py` | `StepTree`: 트리 형식(`steps`) 매크로의 보기와 단계 조작. 자리는 경로 튜플로 가리킨다. 고친 뒤 `_changed()` |

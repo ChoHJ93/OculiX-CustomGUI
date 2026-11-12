@@ -5,8 +5,9 @@
 대화상자는 `ask_*` / `show_*` 메서드로만 띄운다 - 테스트가 그 메서드를 바꿔
 끼워서 창 없이 흐름을 확인한다.
 
-아직 옮기지 않은 동작은 `PENDING` 에 단계 번호와 함께 적혀 있다. 그 메뉴를
-누르면 "아직 옮기지 않았다" 고 알린다. 옮기면 표에서 지운다 (`qttest` 가 센다).
+실행은 `run_control.RunControl` (`window.runs`), 그래프 편집은 `window.editing`,
+파일·이미지 조작은 `window.files` / `window.images`, 화면 집기는 `window.picking` 이
+맡는다. 이 창은 메뉴와 버튼을 그 동작들에 잇는다.
 """
 
 import os
@@ -45,6 +46,7 @@ from document import Document
 from image_files import ImageFiles
 from macro_files import MacroFiles
 from picking.actions import PickActions
+from run_control import RunControl
 from graph.actions import GraphActions
 from graph.view import GraphScene, GraphView
 from palette import SearchPalette
@@ -61,11 +63,9 @@ QT_STATE = "qt_state"               # geometry / layout 키는 건드리지 않�
 DEFAULT_SIZE = (1320, 860)
 BAD_NAME_CHARS = '\\/:*?"<>|'
 
-# 아직 옮기지 않은 동작 {이름: Qt 전환 단계}. Docs\Qt-Migration.md 6절.
-PENDING = {
-    u"실행": 7, u"선택한 노드부터 실행": 7, u"이어서 실행": 7,
-    u"일시정지 / 재개": 7, u"중지": 7,
-}
+# 아직 옮기지 않은 동작 {이름: Qt 전환 단계}. 7단계에서 모두 옮겨 비었다.
+# 기능을 잠시 떼어 둘 일이 생기면 여기에 적고 `not_yet(이름)` 으로 알린다.
+PENDING = {}
 
 PANELS = (("library", u"매크로 라이브러리"), ("submacros", u"하위 매크로"),
           ("project", u"프로젝트"), ("properties", u"속성"), ("log", u"실행 로그"))
@@ -84,6 +84,7 @@ class MainWindow(QMainWindow):
         self._restored_layout = False
         # 그래프 편집 동작. (QWidget.actions() 와 겹치지 않게 editing 이라 부른다)
         self.editing = GraphActions(self)
+        self.runs = RunControl(self)    # 실행·중지·일시정지·이어서 실행
         self.files = MacroFiles(self)   # 이름 변경·복제·삭제 같은 파일 조작
         self.images = ImageFiles(self)  # 이미지 지정·이름 변경·삭제
         self.picking = PickActions(self)    # 화면에서 집기, 캡처, 키 선택
@@ -232,14 +233,12 @@ class MainWindow(QMainWindow):
         add(m_edit, u"사용 / 해제", self.toggle_enabled)
 
         m_run = bar.addMenu(u"실행")
-        add(m_run, u"실행", shortcut="F5", pending=u"실행")
-        add(m_run, u"선택한 노드부터 실행", shortcut="Shift+F5",
-            pending=u"선택한 노드부터 실행")
-        add(m_run, u"이어서 실행 (실패한 노드부터)", shortcut="Ctrl+F5",
-            pending=u"이어서 실행")
+        add(m_run, u"실행", self.runs.run, "F5")
+        add(m_run, u"선택한 노드부터 실행", self.runs.run_from_selected, "Shift+F5")
+        add(m_run, u"이어서 실행 (실패한 노드부터)", self.runs.resume, "Ctrl+F5")
         m_run.addSeparator()
-        add(m_run, u"일시정지 / 재개", shortcut="F6", pending=u"일시정지 / 재개")
-        add(m_run, u"중지", pending=u"중지")
+        add(m_run, u"일시정지 / 재개", self.runs.toggle_pause, "F6")
+        add(m_run, u"중지", self.runs.stop)
         m_run.addSeparator()
         add(m_run, u"매크로 검사", self.validate_macro, "F7")
 
@@ -312,16 +311,16 @@ class MainWindow(QMainWindow):
             return action
 
         # 실행 묶음이 맨 앞이다. 가장 자주 누르는 것이 가장 찾기 쉬워야 한다.
-        button("run", u"▶ 실행 (F5)", lambda: self.not_yet(u"실행"),
+        button("run", u"▶ 실행 (F5)", self.runs.run,
                u"저장하고 검사한 뒤 시작 노드부터 실행합니다.\nShift+F5: 고른 노드부터",
                accent=True)
-        button("stop", u"■ 중지", lambda: self.not_yet(u"중지"),
+        button("stop", u"■ 중지", self.runs.stop,
                u"실행을 즉시 끝냅니다 (OculiX 프로세스 종료).").setEnabled(False)
-        button("pause", u"⏸ 일시정지 (F6)", lambda: self.not_yet(u"일시정지 / 재개"),
+        button("pause", u"⏸ 일시정지 (F6)", self.runs.toggle_pause,
                u"진행 중인 동작이 끝나면 멈춥니다.\n"
                u"실행 중에는 다른 창에서도 F6 이 듣습니다.").setEnabled(False)
         button("resume", u"⏭ 이어서 실행 (Ctrl+F5)",
-               lambda: self.not_yet(u"이어서 실행"),
+               self.runs.resume,
                u"지난 실행이 실패한 노드부터 다시 돕니다.\n"
                u"반복 횟수와 호출 위치도 되살립니다.").setEnabled(False)
         bar.addSeparator()
@@ -369,6 +368,7 @@ class MainWindow(QMainWindow):
 
     def log_line(self, text, tag=None):
         self.log.add(text, tag)
+        self.runs.write_log(text)       # 실행 중이면 로그 파일에도 남긴다
 
     def not_yet(self, name):
         """아직 Qt 로 옮기지 않은 동작."""
@@ -473,6 +473,8 @@ class MainWindow(QMainWindow):
         self.submacros.refresh()
         self._on_selection_changed()
         self._update_title()
+        # 매크로가 바뀌면 [이어서 실행] 도 그 매크로 기준으로 다시 본다
+        self.runs.refresh_resume_button()
 
     def _build_scene(self):
         """지금 매크로의 장면을 새로 짓는다. 그래프가 아니면 단계 트리를 보인다."""
@@ -819,6 +821,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _after_save(self):
+        self.runs.refresh_resume_button()   # 저장 위치가 바뀌었을 수 있다
         self.library.refresh()
         self.submacros.refresh()
         self.project.refresh()
@@ -1273,9 +1276,10 @@ class MainWindow(QMainWindow):
         return False
 
     def closeEvent(self, event):
-        if not self.confirm_discard():
+        if not self.runs.confirm_close() or not self.confirm_discard():
             event.ignore()
             return
+        self.runs.shutdown()
         self.save_settings()
         self._release_scene()
         self.view.setScene(None)
