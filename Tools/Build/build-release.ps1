@@ -4,9 +4,9 @@
 #
 # What it does
 #   1. Creates a virtual environment OUTSIDE the repository and installs the
-#      pinned PyInstaller and the pinned PySide6 (Tools\MacroEditorQt\requirements.txt) from PyPI into it. PyInstaller is a build-time tool
+#      pinned PyInstaller and the pinned PySide6 (Tools\MacroEditor\requirements.txt) from PyPI into it. PyInstaller is a build-time tool
 #      only; PySide6 is the one package the editor itself uses.
-#   2. Freezes the Qt editor, Tools\MacroEditorQt\app.py, as a folder build
+#   2. Freezes the editor, Tools\MacroEditor\app.py, as a folder build
 #      (onedir, no console). tkinter is left out on purpose: the Qt editor does
 #      not use it, and one leftover lazy import would otherwise pull in Tcl/Tk.
 #   3. Puts the files the editor needs at run time next to the exe: the engine
@@ -59,7 +59,7 @@ if (-not (Test-Path -LiteralPath $venvPython)) {
 }
 Step "Installing PyInstaller $PyInstallerVersion and the pinned PySide6 from PyPI"
 & $venvPython -m pip install --disable-pip-version-check --quiet "pyinstaller==$PyInstallerVersion" `
-    -r (Join-Path $root 'Tools\MacroEditorQt\requirements.txt')
+    -r (Join-Path $root 'Tools\MacroEditor\requirements.txt')
 Check-Exit 'pip install'
 
 # ---------------------------------------------------------------- 2. freeze
@@ -67,7 +67,6 @@ Step 'Freezing the editor'
 $pyiDist = Join-Path $work 'pyi-dist'
 & $venvPython -m PyInstaller --noconfirm --clean --windowed --onedir `
     --name $frozenName `
-    --paths (Join-Path $root 'Tools\MacroEditorQt') `
     --paths (Join-Path $root 'Tools\MacroEditor') `
     --paths (Join-Path $root 'Scripts\Common') `
     --exclude-module tkinter `
@@ -76,7 +75,7 @@ $pyiDist = Join-Path $work 'pyi-dist'
     --workpath (Join-Path $work 'pyi-work') `
     --specpath $work `
     --log-level WARN `
-    (Join-Path $root 'Tools\MacroEditorQt\app.py')
+    (Join-Path $root 'Tools\MacroEditor\app.py')
 Check-Exit 'PyInstaller'
 
 # ---------------------------------------------------------------- 3. assemble

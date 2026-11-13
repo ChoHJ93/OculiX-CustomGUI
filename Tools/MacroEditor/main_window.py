@@ -58,8 +58,8 @@ from panels.project import ProjectPanel
 from tree_view import PICK_STEP, StepTree
 
 TITLE = u"OculiX 매크로 편집기"
-QT_GEOMETRY = "qt_geometry"         # layout.json 의 키. tkinter 편집기의
-QT_STATE = "qt_state"               # geometry / layout 키는 건드리지 않는다
+QT_GEOMETRY = "qt_geometry"         # layout.json 의 키. 예전 tkinter 편집기의
+QT_STATE = "qt_state"               # geometry / layout 키는 지우지 않는다
 DEFAULT_SIZE = (1320, 860)
 BAD_NAME_CHARS = '\\/:*?"<>|'
 
@@ -375,9 +375,8 @@ class MainWindow(QMainWindow):
         phase = PENDING.get(name)
         self.set_status(u"'%s' 은(는) 이 편집기에 아직 없습니다" % name)
         self.log_line(
-            u"'%s' 은(는) Qt 편집기에 아직 옮기지 않았습니다 (전환 %s단계). "
-            u"지금은 「매크로 편집기.bat」 의 편집기를 쓰세요."
-            % (name, phase if phase else u"?"), "info")
+            u"'%s' 은(는) 이 버전에서 쓸 수 없습니다 (%s)."
+            % (name, phase if phase else u"준비 중"), "info")
         return False
 
     # 패널이 부르는 파일 조작. 실제 일은 `macro_files.MacroFiles` 가 한다.
@@ -1254,8 +1253,8 @@ class MainWindow(QMainWindow):
     def save_settings(self):
         """창 크기, 패널 배치, 프로젝트 트리 펼침 상태, 마지막 매크로를 저장한다.
 
-        tkinter 편집기가 쓰는 키(geometry, layout)는 그대로 둔다. 같은 파일을
-        두 편집기가 함께 쓴다.
+        예전 tkinter 편집기가 쓰던 키(geometry, layout)는 그대로 둔다. 사용자의
+        파일이라 지우지 않는다.
         """
         data = dict(self.config)
         data[QT_GEOMETRY] = bytes(self.saveGeometry().toBase64()).decode("ascii")

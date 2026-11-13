@@ -11,13 +11,24 @@ rem   "macro editor.bat" noadmin        start without admin
 rem   "macro editor.bat" debug          console attached, errors visible
 rem   "macro editor.bat" debug noadmin  console, no admin
 rem
+rem This launcher is for running from source (developers). People who
+rem receive the editor get the release folder with its own exe instead
+rem (Tools\Build\build-release.ps1).
+rem
+rem The editor needs PySide6, installed in the virtual environment .venv in
+rem the project root (version pinned in Tools\MacroEditor\requirements.txt):
+rem   python -m venv .venv
+rem   .venv\Scripts\python.exe -m pip install -r Tools\MacroEditor\requirements.txt
+rem
 rem Uses pythonw so no console window stays behind.
 rem If the editor cannot start, the reason is written to Logs\editor-crash.log.
 rem Content is kept ASCII on purpose - batch files are read in the OEM codepage.
 
 setlocal
 set "ROOT=%~dp0"
-set "EDITOR=%ROOT%Tools\MacroEditor\macro_editor.py"
+set "EDITOR=%ROOT%Tools\MacroEditor\app.py"
+set "PYW=%ROOT%.venv\Scripts\pythonw.exe"
+set "PY=%ROOT%.venv\Scripts\python.exe"
 set "LOGDIR=%ROOT%Logs"
 set "WHOAMI=%SystemRoot%\System32\whoami.exe"
 set "FINDSTR=%SystemRoot%\System32\findstr.exe"
@@ -76,42 +87,38 @@ if errorlevel 1 (
 exit /b 0
 
 :run
+if not exist "%PY%" goto no_venv
 if /i "%MODE%"=="debug" goto debug
-
-where pythonw >nul 2>&1
-if errorlevel 1 goto no_python
 
 rem No redirection here on purpose. A redirect on a start line applies to start
 rem itself, never to pythonw, so it captured nothing - and it held the log file
 rem locked for as long as the editor was running.
-start "" pythonw "%EDITOR%"
+start "" "%PYW%" "%EDITOR%"
 exit /b 0
 
 :debug
-where python >nul 2>&1
-if errorlevel 1 goto no_python
 echo Running the editor with a console attached.
 echo Working directory: %CD%
 "%WHOAMI%" /groups | "%FINDSTR%" /C:"S-1-16-"
-where python
+echo Python: %PY%
 echo.
-python "%EDITOR%"
+"%PY%" "%EDITOR%"
 echo.
 echo Editor exited with code %ERRORLEVEL%
 pause
 exit /b 0
 
-:no_python
-where python >nul 2>&1
-if errorlevel 1 (
-    echo Python was not found on PATH.
-    echo Install Python 3, or run the editor directly:
-    echo   python "%EDITOR%"
-    echo.
-    pause
-    exit /b 1
-)
-rem Fall back to python.exe; the console stays open so errors are visible.
-python "%EDITOR%"
-if errorlevel 1 pause
-exit /b 0
+:no_venv
+echo The editor needs PySide6 in a virtual environment, which was not found:
+echo   %PY%
+echo.
+echo Create it once from the project folder (Python 3.10 or later):
+echo   cd /d "%ROOT%"
+echo   python -m venv .venv
+echo   .venv\Scripts\python.exe -m pip install -r Tools\MacroEditor\requirements.txt
+echo.
+echo If you only want to use the editor, ask for the release folder instead;
+echo it runs without Python.
+echo.
+pause
+exit /b 1

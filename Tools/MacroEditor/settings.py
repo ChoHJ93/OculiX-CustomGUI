@@ -24,8 +24,10 @@ PATH = os.environ.get("OCULIX_EDITOR_SETTINGS") or os.path.join(
     _HOME, "layout.json")
 
 DEFAULTS = {
+    # 예전 tkinter 편집기가 쓰던 창 크기와 패널 배치. 지금 편집기는 qt_geometry /
+    # qt_state 를 쓴다. 남은 값은 읽지 않되 지우지도 않는다 (사용자 파일이다).
     "geometry": "1320x860",
-    "layout": None,          # docking.DockManager.get_layout() 결과
+    "layout": None,
     "expanded": [],          # 프로젝트 트리에서 펼쳐 둔 폴더 경로
     "last_macro": None,
     "notify_on_done": True,  # 실행이 끝나면 Windows 알림

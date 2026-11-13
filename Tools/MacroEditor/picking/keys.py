@@ -7,7 +7,7 @@
   다만 Windows 가 가로채는 키(Win 단독, PrintScreen, Alt+Tab 등)는 잡히지 않는다.
 * **목록** — 캡처로 못 잡는 키를 위해 60개 전체를 묶음별로 고를 수 있다.
 
-키 이름은 `keynames` 에 있다 (tkinter 편집기와 같은 목록).
+키 이름은 `keynames` 에 있다 (`selftest` 가 OculiX 실측 목록과 대조한다).
 """
 
 import shared_path  # noqa: F401

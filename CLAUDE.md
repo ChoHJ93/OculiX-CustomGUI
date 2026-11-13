@@ -18,13 +18,11 @@ OculiX 매크로를 작성·테스트·관리한다.
 | `Docs\Macro-Format.md` | 매크로 JSON 형식과 각 노드·기능의 의미 | 매크로 동작을 바꾸거나 새 기능을 설계할 때 |
 | `Docs\Environment.md` | 설치 기록, 실측값, Known Issues, 테스트 결과 | 환경 문제를 진단할 때 |
 | `Docs\OculiX-Guide.md` | OculiX API 사용법 | OculiX API 를 직접 쓸 때 |
-| `Docs\Qt-Migration.md` | **편집기 PySide6 전환 계획과 진행 상황** — 결정 사항, 단계, 테스트 대응표, 위험 | 편집기 화면 코드를 건드리기 전에. 단계가 끝나면 진행 상황 표를 고친다 |
+| `Docs\Qt-Migration.md` | 편집기를 tkinter 에서 PySide6 로 옮긴 기록 — 결정 사항, 단계마다 정한 것, DPI 실측 | 편집기 화면 코드의 "왜 이렇게 했나" 를 찾을 때 |
 
-**편집기를 tkinter 에서 PySide6 로 옮기는 중이다** (브랜치 `feature/qt-migration`, 2026-11-10 결정).
-Qt 편집기는 `Tools\MacroEditorQt\` 에서 만들고, 기능이 모두 옮겨지면 tkinter 화면 코드를 지운다.
-그때까지 tkinter 편집기(`Tools\MacroEditor\`)에는 새 기능을 넣지 않는다 — 버그 수정만 하고
-고친 내용은 Qt 쪽에도 반영한다. 아래 "배포 기준"의 "외부 패키지 없이 돈다"는 tkinter 편집기에
-적용되고, Qt 편집기는 PySide6 하나만 쓴다 (`Tools\MacroEditorQt\requirements.txt`, 버전 고정).
+**편집기는 PySide6(Qt) 로 되어 있다** (`Tools\MacroEditor\`, 2026-11-12 tkinter 화면 코드 삭제).
+개발할 때는 프로젝트 루트의 `.venv` 의 Python 을 쓴다 (`.venv\Scripts\python.exe`). PC 의 Python 에는
+PySide6 가 없다. 화면과 무관한 모듈(`schema`, `model`, `runner` …)과 `selftest` 는 PC 의 Python 으로도 돈다.
 
 파일 책임·실행 흐름·노드 추가 절차가 바뀌면 같은 작업 안에서 `Docs\Architecture.md` 도 고친다.
 
@@ -36,7 +34,7 @@ Qt 편집기는 `Tools\MacroEditorQt\` 에서 만들고, 기능이 모두 옮겨
 |---|---|
 | `add-node` | 새 노드 종류·조건 종류를 추가할 때. 편집기와 엔진 양쪽을 빠짐없이 맞춘다 |
 | `run-tests` | 코드를 고친 뒤 검증할 때. 고친 파일에 맞는 테스트, 입력을 보내기 전 확인, 환경 탓 실패 구분 |
-| `editor-ui-check` | 편집기 UI 를 고쳤을 때. 창만 캡처해 눈으로 확인한다 (사용자 설정을 덮어쓰지 않는 스크립트 포함) |
+| `editor-ui-check` | 편집기 UI 를 고쳤을 때. 편집기가 스스로 창을 그림으로 저장해 눈으로 확인한다 (`app.py --shot`, 설정 격리) |
 | `diagnose-run` | 매크로 실행이 실패하거나 멈췄을 때. 로그·resume.json 을 읽고 알려진 증상부터 대조한다 |
 
 skill 의 절차가 실제와 어긋나면 (파일 이름이 바뀌었거나 새 함정을 찾았으면) 같은 작업에서 skill 도 고친다.
@@ -58,21 +56,27 @@ skill 의 절차가 실제와 어긋나면 (파일 이름이 바뀌었거나 새
 * **경로를 코드에 적지 않는다.** 프로젝트 루트는 파일 위치에서 계산하고, Java 와 OculiX JAR 은
   `Tools\MacroEditor\paths.py` 가 찾는다 (설정 → 환경 변수 → `Runtime\` → `JAVA_HOME`/PATH → 예전 위치).
   새 코드에서 `D:\...` 를 쓰지 않는다. `.sikuli` 스크립트는 `getBundlePath()` 에서 위치를 계산한다.
-* **편집기는 외부 패키지 없이 돈다** (Python 3 표준 라이브러리 + tkinter). 패키지를 추가하려면 먼저 묻는다.
+* **편집기의 외부 패키지는 PySide6 하나다** (`Tools\MacroEditor\requirements.txt`, 버전 고정). 다른 패키지를
+  추가하려면 먼저 묻는다. 받는 사람은 실행 파일 배포본을 쓰므로 Python·PySide6 를 설치하지 않는다.
+  화면과 무관한 모듈은 PySide6 를 import 하지 않는다 (`selftest` 가 PC 의 Python 으로 돈다).
 * **실패는 이유와 다음 행동을 함께 알린다.** "실행 실패" 한 줄로 끝내지 않는다.
   환경 문제는 `envcheck.py` 에 점검 항목을 추가해 실행 전에 보이게 한다.
-* **되돌릴 수 있어야 한다.** 매크로 데이터를 고치는 편집기 코드는 `mark_dirty()` 를 부른다
+* **되돌릴 수 있어야 한다.** 매크로 데이터를 고치는 편집기 코드는 `document.mark_dirty()` 로 이어져야 한다
   (실행 취소 기록이 거기 걸려 있다). 파일을 지우거나 덮어쓰는 동작은 먼저 묻는다.
+  값을 고치는 대화상자는 초안에 편집하고 [확인] 때 넣는다 — [취소] 가 정말 취소여야 한다.
 * **기존 매크로를 깨뜨리지 않는다.** JSON 형식은 필드를 추가하는 쪽으로만 바꾸고 기본값은 예전 동작과 같게 한다.
 * **사용자 데이터와 프로그램을 섞지 않는다.** `Macros\`, `Logs\`, `layout.json` 은 사용자 것이다.
   테스트와 도구는 이것을 읽을 수는 있어도 덮어쓰지 않는다 (임시 폴더·`OCULIX_EDITOR_SETTINGS` 로 격리).
 * 화면에 보이는 글은 한국어, 받는 사람이 아는 말로 쓴다. 내부 용어(핀, 프레임, dirty)를 그대로 내보이지 않는다.
-* 새 기능에는 메뉴 항목·단축키·툴팁·도움말(`SHORTCUT_HELP`)과 `guitest` 사례가 함께 간다.
+* 새 기능에는 메뉴 항목·단축키·툴팁·도움말(`SHORTCUT_HELP`)과 `qttest` 사례가 함께 간다.
+  대화상자·메시지 상자는 `MainWindow` 의 `ask_*` / `show_*` / `run_dialog` 로만 띄운다 (`qttest` 가 바꿔 끼운다).
 
 * 받는 사람용 안내는 루트 `README.md` 다. 메뉴·노드 이름, 설치 절차가 바뀌면 같이 고친다.
 * 예제는 `Examples\` 에 둔다 (`Macros\` 는 비공개). 입력을 보내는 노드를 넣지 않는다.
 * 테스트는 `Macros\` 에 기대지 않는다. 필요한 매크로·이미지는 `Tools\MacroEditor\testdata\` 에 둔다.
 * Python 없이 도는 배포본은 `Tools\Build\build-release.ps1` 로 만든다 (PyInstaller, 폴더형).
+  배포본에는 Qt for Python(LGPL-3.0)이 들어가므로 `THIRD-PARTY-NOTICES.txt` 를 함께 넣는다.
+  공개 배포 전에 LGPL-3.0 / GPL-3.0 전문을 넣어야 한다 (아직 주소만 있다).
   프로젝트 위치는 `__file__` 이 아니라 `paths.PROJECT` 로 얻는다 — exe 에서는 `__file__` 이 `_internal\` 안이다.
 
 아직 안 된 것: 라이선스 (사용자가 아직 정하지 않았다. 임의로 고르지 않는다), exe 코드 서명, 버전 번호 체계.
@@ -118,7 +122,8 @@ D:\Apps\jdk-21.0.12+8\bin\java.exe -jar D:\Apps\oculixide-4.0.0-windows.jar -r <
   `Stop-Process` 대상으로 삼지 않는다. 내가 연 창만 `WM_CLOSE`로 닫는다.
 * **편집기를 직접 띄울 때는 `OCULIX_EDITOR_SETTINGS` 로 설정 파일을 격리한다.** 편집기는 닫을 때
   창 크기와 패널 배치를 `layout.json` 에 저장한다. 확인용으로 띄웠다 닫아서 사용자의 배치를
-  덮어쓴 사고가 있었다 (이 파일은 git 밖이라 되돌릴 수 없다). 캡처는 `editor-ui-check` skill 의 스크립트를 쓴다.
+  덮어쓴 사고가 있었다 (이 파일은 git 밖이라 되돌릴 수 없다). 눈으로 확인할 때는 `editor-ui-check` skill 대로
+  `app.py --shot` 을 쓴다 (설정을 저장하지 않고 포커스를 가져가지 않는다).
 * 테스트 출력은 파일로 받는다. `| tail` 로 자르면 종료 코드가 가려져 실패를 통과로 읽게 된다.
 * 주 모니터와 배율은 고정이 아니다 (2560x1440 @125% 와 1920x1080 @150% 가 모두 관측됐다).
   `scaletest` 의 DPI 관련 실패는 코드보다 먼저 현재 주 모니터를 확인한다 (`run-tests` skill).
@@ -294,7 +299,8 @@ OculiX 기본 기능이 불편하면 Jython 에서 Java API(`Robot.getPixelColor
 │                    폴더 안의 폴더 = 하위 매크로 (부모 전용, 이미지·설정 공유)
 │                    @가로x세로 = 그 화면에서 다시 찍은 이미지
 │                    .scaled = 엔진이 만든 축소본 (지워도 된다)
-├─ Tools\MacroEditor\  GUI 편집기 (Python 3 + tkinter, 외부 의존성 없음)
+├─ Tools\MacroEditor\  GUI 편집기 (Python 3 + PySide6). app.py 가 진입점
+├─ .venv\             (git 제외) 개발용 가상 환경. PySide6 고정 버전
 ├─ Assets\
 ├─ Logs\Runs\        편집기 실행 로그 (실행당 파일 하나, latest.log, 최근 60개)
 └─ Docs\

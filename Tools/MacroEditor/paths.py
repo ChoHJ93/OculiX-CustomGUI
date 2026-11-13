@@ -20,7 +20,7 @@
            3. <프로젝트>\\Runtime\\oculixide-*.jar
            4. 예전 고정 위치 D:\\Apps\\oculixide-*.jar
 
-tkinter 에 의존하지 않는다. 테스트(graphtest, scaletest)도 이 모듈을 쓴다.
+화면 코드에 의존하지 않는다. 테스트(graphtest, scaletest)도 이 모듈을 쓴다.
 """
 
 import glob

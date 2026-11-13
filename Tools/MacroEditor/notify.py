@@ -4,7 +4,7 @@
 매크로는 길게 돌고, 그동안 사용자는 편집기 창을 보고 있지 않다. 끝난 것을
 창 안의 상태줄로만 알리면 놓친다. 그래서 Windows 알림 센터에 띄운다.
 
-외부 패키지를 쓰지 않는다(편집기는 Python 3 + tkinter 만 쓴다).
+외부 패키지를 쓰지 않는다 (PowerShell 로 Windows 기본 알림을 띄운다).
 PowerShell 로 WinRT 의 ToastNotificationManager 를 부른다.
 
 구현에서 조심한 것 두 가지:

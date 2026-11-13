@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""OculiX 키 이름 목록. 화면 코드(tkinter, Qt)와 무관하다.
+"""OculiX 키 이름 목록. 화면 코드와 무관하다.
 
-두 편집기의 키 선택 창이 함께 쓴다 (`keypicker.py`, `MacroEditorQt\\picking\\keys.py`).
+키 선택 창(`picking\\keys.py`)과 노드 요약, `selftest` 가 쓴다.
 
 키 목록은 추측이 아니라 `Scripts\\Tests\\KeyProbe.sikuli` 로 OculiX 4.0.0에서
 직접 뽑은 것이다. `C_` 접두가 붙은 56개는 같은 값의 별칭이라 제외했다.

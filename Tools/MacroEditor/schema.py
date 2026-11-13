@@ -32,7 +32,7 @@ COMMON_FIELDS = [
              u"무시하고 계속하면 엉뚱한 곳을 클릭할 수 있으니 신중히"},
 ]
 
-# 해상도 대응을 쓰는 매크로에서만 폼에 나온다 (MacroEditorApp.field_visible).
+# 해상도 대응을 쓰는 매크로에서만 폼에 나온다 (properties.form.PropertyPanel.field_visible).
 SPACE_FIELD = {
     "name": "space", "type": "choice", "label": u"좌표 기준",
     "options": [("", u"매크로 기본값"), ("window", u"게임 창"),

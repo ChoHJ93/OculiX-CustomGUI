@@ -9,8 +9,8 @@
 그것과 다를 때만 예전 것을 undo 쪽에 쌓는다. 그래서 같은 상태로 여러 번
 불러도 기록이 늘지 않는다.
 
-tkinter 에 의존하지 않는다. 언제 commit 할지(입력이 잠잠해졌을 때)는
-편집기(`MacroEditorApp._schedule_history`)가 정한다.
+화면 코드에 의존하지 않는다. 언제 commit 할지(입력이 잠잠해졌을 때)는
+편집기(`document.Document.mark_dirty`)가 정한다.
 """
 
 import json

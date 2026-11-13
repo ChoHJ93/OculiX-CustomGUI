@@ -189,13 +189,27 @@ class PickActions(object):
         self.warn_if_offscreen(point)
         return True
 
+    def window_space(self, point):
+        """찍은 점을 창 노드의 좌표계로. 커서가 아직 그 점에 있을 때 부른다.
+
+        못 읽으면 찍은 값을 그대로 쓴다 (주 모니터에서는 둘이 같다).
+        """
+        found = screen.window_space_cursor()
+        return found if found is not None else tuple(point)
+
     def pick_screen_point(self, entry):
-        """화면 좌표를 찍은 그대로 넣는다 (창 이동 좌표).
+        """창 이동 좌표를 찍는다 (`screenpoint`).
 
         해상도 대응 변환을 하지 않는다. 창을 어느 모니터 어디에 둘지는 게임 창
         크기와 무관하다. 보조 모니터도 정당한 대상이라 화면 밖 경고도 없다.
+
+        다른 좌표와 달리 **엔진의 창 노드 좌표계** 로 넣는다 (`window_space`).
+        찍기와 읽기를 한 번의 숨김 안에서 끝내야 커서가 그 자리에 있다.
         """
-        point = self.hidden(self.ask_point)
+        def pick():
+            point = self.ask_point()
+            return self.window_space(point) if point else None
+        point = self.hidden(pick)
         if not point:
             return False
         self._put(entry, u"%d, %d" % tuple(point))

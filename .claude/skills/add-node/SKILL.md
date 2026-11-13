@@ -37,12 +37,15 @@ description: 매크로 시스템에 새 노드 종류나 새 조건 종류를 �
 
 조건부로 고칠 곳:
 
-* 새 **그룹**이면 `node_canvas.GROUP_COLORS` 에 색.
+* 새 **그룹**이면 `graph\items.GROUP_COLORS` 에 색.
 * 이미지 필드 이름이 `image` 가 아니면 `schema.image_params` / `rewrite_images`
   (썸네일, 이미지 이름 변경, 복사/붙여넣기가 이것을 쓴다).
 * 핀이 `next` + `fail` 이 아니면 `graph_model.EXEC_PINS`, `SKIP_PINS`, `NO_FAIL_PIN`.
-* 새 필드 `type` 이 필요하면 `MacroEditorApp.build_field` (과 `_add_field_buttons`, `_text_to_value`).
-* 좌표가 있으면 엔진은 `_map_point` / `_make_region`, 편집기는 `_stored_point` / `_stored_region`.
+* 새 필드 `type` 이 필요하면 `properties\form.PropertyPanel.build_field` (와 칸 옆 버튼이면
+  `form.PICK_BUTTONS` + `picking\actions.PickActions.pick_into`, 글자 변환이면 `properties\values.text_to_value`).
+  빠뜨리면 `qttest` 의 "스키마의 필드 타입을 모두 안다" 가 실패한다.
+* 좌표가 있으면 엔진은 `_map_point` / `_make_region`, 편집기는 `PickActions.stored_point` / `stored_region`.
+  창 위치처럼 게임 창과 무관한 화면 좌표는 필드 타입을 `screenpoint` 로 둔다 (변환하지 않고 창 노드 좌표계로 찍는다).
 
 노드 검색 팔레트와 우클릭 메뉴는 `schema.STEP_TYPES` 를 읽어 자동으로 채워지므로 따로 등록하지 않는다.
 
@@ -62,7 +65,7 @@ description: 매크로 시스템에 새 노드 종류나 새 조건 종류를 �
 
 `graph_model.CONDITION_TYPES` + `Engine.evaluate` + `schema.CONDITION_TYPES` + `schema.describe_condition`.
 화면을 보는 조건이라 감시(`watch`)에 쓸 수 있으면 `macro_engine._SCREEN_CONDITIONS` 에도 넣는다.
-두 `CONDITION_TYPES` 가 어긋나면 `selftest` / `guitest` 가 잡는다.
+두 `CONDITION_TYPES` 가 어긋나면 `selftest` 가 잡는다. 조건 편집기 생성은 `qttest` 가 모든 종류를 돈다.
 
 ## 4. 깨뜨리면 안 되는 것
 
@@ -74,7 +77,7 @@ description: 매크로 시스템에 새 노드 종류나 새 조건 종류를 �
 
 ```powershell
 python Tools\MacroEditor\selftest.py     # 스키마와 엔진 목록 대조
-python Tools\MacroEditor\guitest.py      # STEP_TYPES 전체의 폼 생성
+.venv\Scripts\python.exe Tools\MacroEditor\qttest.py   # STEP_TYPES 전체를 그래프·트리에 추가하고 폼 생성
 python Tools\MacroEditor\graphtest.py    # 실제 실행 - 입력을 보낸다. 게임을 끄고.
 ```
 

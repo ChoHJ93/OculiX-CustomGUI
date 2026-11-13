@@ -190,7 +190,8 @@ Python 없이 도는 배포본(`Tools\Build\build-release.ps1`)을 만들 때만
 결과       : dist\OculixMacroEditor\ 25.9MB, zip 11.3MB
 ```
 
-**2026-11-12 — 배포본의 편집기를 Qt 판으로 바꿨다** (`Tools\MacroEditorQt\app.py` 를 묶는다).
+**2026-11-12 — 배포본의 편집기를 Qt 판으로 바꿨다** (`Tools\MacroEditor\app.py` 를 묶는다. 그날 tkinter 판을
+지우면서 `Tools\MacroEditorQt\` 에서 옮겼다).
 
 ```text
 추가 설치  : PySide6-Essentials 6.12.0, shiboken6 6.12.0   (PyPI, requirements.txt 로 버전 고정)
@@ -220,6 +221,12 @@ Python 없이 도는 배포본(`Tools\Build\build-release.ps1`)을 만들 때만
   Python 이 없는 다른 PC 에서의 실행, 백신 오탐 여부. exe 는 서명되지 않았다.
 
 ## 테스트 결과
+
+2026-11-12 (`feature/qt-migration`, tkinter 편집기 삭제 뒤): `selftest` 214/214 (PC 의 Python 과 `.venv` 양쪽),
+`qttest` 612/612. `guitest` 는 지웠다 — 화면 무관 검사는 `selftest` 로, 화면 검사는 `qttest` 로 옮겼다.
+배포본을 다시 빌드해 exe 를 `--noadmin --shot` 으로 띄워 정상 종료(73MB, Tcl/Tk 없음).
+`매크로 편집기.bat` 은 scratchpad 사본과 가짜 편집기로 `.venv` 있음/없음 두 갈래를 확인했다 (실제 편집기 창은
+띄우지 않았다). `scaletest`, `graphtest` 는 엔진을 고치지 않아 돌리지 않았다.
 
 2026-11-10 (`feature/release-ux`, 예제·배포본 작업 뒤): `selftest` 159/159, `guitest` 728/728.
 추적 대상 파일만 새 폴더에 풀어 (`Macros\` 없음) 돌리면 `selftest` 159/159, `guitest` 716/716 +

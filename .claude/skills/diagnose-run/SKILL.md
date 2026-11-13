@@ -15,7 +15,7 @@ description: 매크로 실행이 실패하거나 멈췄을 때 실행 로그, re
 | `Logs\Runs\latest.log` | **끝난** 실행 중 가장 최근 것의 사본. 지금 도는 실행이 아니다 |
 | `Logs\resume.json` | 마지막 실패 위치 (이어서 실행용). 성공하거나 처음부터 다시 돌리면 지워진다 |
 | `Logs\pause-<pid>.flag` | 있으면 그 편집기의 실행이 **일시정지** 중 |
-| `Logs\editor-crash.log` | 편집기가 뜨다가 죽었을 때 |
+| `Logs\editor-crash.log` | 편집기가 뜨다가 죽었을 때, 쓰는 중에 Qt 치명 오류로 꺼졌을 때(메시지·그때의 Python 호출 위치·최근 Qt 메시지), 처리되지 않은 오류(편집기는 계속 돈다). 기록이 없으면 Windows 이벤트 로그(응용 프로그램, `Application Error`)에서 `pythonw.exe` / `매크로 편집기.exe` 를 본다 |
 
 ```powershell
 Get-ChildItem Logs\Runs -Filter *.log | Sort-Object LastWriteTime -Descending | Select-Object -First 5 Name, Length, LastWriteTime

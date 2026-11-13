@@ -5,7 +5,7 @@
 일어난다" 이다. 원인은 Java 가 없거나, OculiX JAR 위치를 모르거나,
 화면보호기가 켜져 있거나 하는 것들이다. 그걸 실행 전에 알려 준다.
 
-`run_checks()` 는 tkinter 없이 돈다 (테스트용). 대화상자는 `show()` 다.
+점검만 한다. 창은 `dialogs\\environment.py` 가 이 결과로 그린다.
 읽기만 한다 - 레지스트리나 시스템 설정은 고치지 않는다.
 """
 
@@ -94,9 +94,9 @@ def run_checks(config=None, probe_java=True):
 
     version = sys.version.split()[0]
     results.append(_item(
-        "python", u"Python", OK if sys.version_info >= (3, 8) else WARN,
-        version, u"" if sys.version_info >= (3, 8)
-        else u"Python 3.8 이상을 권장합니다."))
+        "python", u"Python", OK if sys.version_info >= (3, 10) else WARN,
+        version, u"" if sys.version_info >= (3, 10)
+        else u"Python 3.10 이상이 필요합니다 (PySide6)."))
 
     found = paths.java_candidates(config)
     if not found:
@@ -184,83 +184,3 @@ def summary(results):
         return (u"환경 점검: 주의 %d건 - %s. [도구 > 환경 점검] 참조."
                 % (len(warnings), u", ".join(r["label"] for r in warnings))), "err"
     return u"환경 점검: 이상 없음", "ok"
-
-
-# ------------------------------------------------------------ 대화상자
-
-def show(parent, on_changed=None):
-    """환경 점검 창을 띄운다. 경로를 바꾸면 `on_changed()` 를 부른다."""
-    import tkinter as tk
-    from tkinter import ttk, filedialog
-
-    import theme
-    import widgets
-
-    marks = {OK: (u"●", theme.OK), WARN: (u"▲", theme.WARN),
-             ERR: (u"✕", theme.ERR), INFO: (u"○", theme.FG_DIM)}
-
-    dialog = tk.Toplevel(parent)
-    dialog.title(u"환경 점검")
-    dialog.configure(bg=theme.BG)
-    dialog.transient(parent)
-    dialog.minsize(620, 300)
-
-    ttk.Label(dialog, text=u"매크로를 실행할 수 있는 환경인지 확인합니다.",
-              style="Dim.TLabel").pack(anchor="w", padx=14, pady=(12, 4))
-    body = ttk.Frame(dialog)
-    body.pack(fill="both", expand=True, padx=14, pady=4)
-    body.columnconfigure(2, weight=1)
-
-    def choose(key):
-        if key == "java":
-            path = filedialog.askopenfilename(
-                parent=dialog, title=u"java.exe 선택",
-                filetypes=[("java.exe", "java.exe"), (u"실행 파일", "*.exe")])
-            if path:
-                paths.remember(java_path=os.path.normpath(path))
-        else:
-            path = filedialog.askopenfilename(
-                parent=dialog, title=u"OculiX IDE JAR 선택",
-                filetypes=[("OculiX IDE JAR", "oculixide*.jar"), ("JAR", "*.jar")])
-            if path:
-                paths.remember(jar_path=os.path.normpath(path))
-        if path:
-            if on_changed:
-                on_changed()
-            rebuild()
-
-    def rebuild():
-        for child in body.winfo_children():
-            child.destroy()
-        for row, result in enumerate(run_checks()):
-            mark, colour = marks[result["status"]]
-            tk.Label(body, text=mark, fg=colour, bg=theme.BG,
-                     font=theme.FONT_BOLD).grid(row=row * 2, column=0,
-                                                sticky="nw", pady=(8, 0))
-            ttk.Label(body, text=result["label"],
-                      font=theme.FONT_BOLD).grid(row=row * 2, column=1,
-                                                 sticky="nw", padx=(6, 14),
-                                                 pady=(8, 0))
-            ttk.Label(body, text=result["detail"], justify="left",
-                      wraplength=420).grid(row=row * 2, column=2,
-                                           sticky="nw", pady=(8, 0))
-            if result["key"] in ("java", "jar"):
-                ttk.Button(body, text=u"찾아보기...",
-                           command=lambda k=result["key"]: choose(k)).grid(
-                               row=row * 2, column=3, sticky="ne",
-                               padx=(10, 0), pady=(6, 0))
-            if result["hint"]:
-                ttk.Label(body, text=result["hint"], style="Dim.TLabel",
-                          justify="left", wraplength=520).grid(
-                              row=row * 2 + 1, column=2, columnspan=2,
-                              sticky="nw")
-
-    bar = ttk.Frame(dialog)
-    bar.pack(fill="x", padx=14, pady=12)
-    ttk.Button(bar, text=u"닫기", command=dialog.destroy).pack(side="right")
-    ttk.Button(bar, text=u"다시 점검", command=rebuild).pack(side="right", padx=6)
-
-    rebuild()
-    widgets.dark_titlebar(dialog)
-    dialog.bind("<Escape>", lambda e: dialog.destroy())
-    return dialog

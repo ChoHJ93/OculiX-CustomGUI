@@ -1,4 +1,4 @@
-# Qt editor (in development - see Docs\Qt-Migration.md).
+# The macro editor's only third-party package (Qt for Python).
 # Pinned on purpose. Before raising it, check the current stable release on
 # PyPI / doc.qt.io and record the change in Docs\Environment.md.
 PySide6-Essentials==6.12.0

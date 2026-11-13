@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """화면에 보이는 긴 글과 두 편집기가 함께 쓰는 상수. 화면 도구에 의존하지 않는다.
 
-tkinter 편집기와 Qt 편집기(`Tools\\MacroEditorQt`)가 같은 것을 import 한다.
+화면 코드와 분리해 두어 화면 없이 도는 테스트(`selftest`)에서도 쓴다.
 """
 
 import re

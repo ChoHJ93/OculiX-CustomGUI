@@ -29,12 +29,12 @@
 | Windows | 10 이상, 64비트 | |
 | Java (JDK) | **11 이상** (17 또는 21 LTS 권장) | [Eclipse Adoptium](https://adoptium.net/) — "Temurin" 의 Windows x64 **zip** 또는 설치 파일 |
 | OculiX IDE JAR | `oculixide-<버전>-windows.jar` (4.0.0 에서 확인) | [OculiX 공식 GitHub Releases](https://github.com/oculix-org/Oculix/releases) |
-| Python | 3.8 이상 — **소스로 실행할 때만** | [python.org](https://www.python.org/downloads/windows/) |
+| Python | 3.10 이상 — **소스로 실행할 때만** (실행 파일 배포본은 필요 없음) | [python.org](https://www.python.org/downloads/windows/) |
 
 * JAR 은 이름이 `oculixide-` 로 시작하는 것을 받습니다. `oculixapi-` 는 혼자 실행되지 않는 다른 파일입니다.
 * 위 공식 배포처가 아닌 곳(블로그, 파일 공유 사이트)에서 받은 실행 파일이나 JAR 은 쓰지 마세요.
-* Python 은 python.org 설치 파일을 권장합니다. 설치 화면에서 **"Add python.exe to PATH"** 를 켜고,
-  "tcl/tk and IDLE" 항목은 끄지 않습니다 (편집기 화면이 이것으로 그려집니다). 추가로 설치할 패키지는 없습니다.
+* Python 은 python.org 설치 파일을 권장합니다. 설치 화면에서 **"Add python.exe to PATH"** 를 켭니다.
+  편집기 화면은 [Qt for Python (PySide6)](https://doc.qt.io/qtforpython-6/) 으로 그려지며, 아래 설치 3번에서 한 번 받습니다.
 
 ## 설치
 
@@ -61,6 +61,18 @@
 
    Java 를 설치 파일로 이미 설치했다면 (`JAVA_HOME` 이나 PATH 에 잡혀 있다면) JDK 는 넣지 않아도 됩니다.
    다른 곳에 둔 파일을 쓰고 싶으면 넣지 말고, 첫 실행 때 뜨는 환경 점검 창에서 직접 고르면 됩니다.
+
+3. **소스로 실행할 때만**, 편집기가 쓰는 PySide6 를 프로젝트 안의 가상 환경(`.venv`)에 한 번 설치합니다.
+   PyPI 에서 버전을 고정해 받습니다 (`Tools\MacroEditor\requirements.txt`). PC 의 Python 에는 아무것도 설치하지 않습니다.
+
+   ```powershell
+   cd (푼 폴더)
+   python -m venv .venv
+   .venv\Scripts\python.exe -m pip install -r Tools\MacroEditor\requirements.txt
+   ```
+
+   `.venv` 가 없으면 `매크로 편집기.bat` 이 이 명령을 안내하고 멈춥니다.
+   실행 파일 배포본(`매크로 편집기.exe`)을 받았다면 이 단계와 Python 이 필요 없습니다.
 
 ## 첫 실행
 
@@ -152,8 +164,8 @@
 powershell -ExecutionPolicy Bypass -File Tools\Build\build-release.ps1
 ```
 
-배포본에 들어가는 편집기는 Qt 판(`Tools\MacroEditorQt`)입니다. PyInstaller 와 [PySide6](https://doc.qt.io/qtforpython-6/)(버전 고정)는
-PyPI 에서 받아 저장소 밖의 가상 환경에 설치됩니다. 결과는 `dist\` 에 생깁니다 (약 74MB).
+PyInstaller 와 [PySide6](https://doc.qt.io/qtforpython-6/)(버전 고정)는 PyPI 에서 받아 저장소 밖의 가상 환경에
+설치됩니다 (소스 실행용 `.venv` 와는 별개). 결과는 `dist\` 에 생깁니다 (약 73MB).
 exe 는 시작할 때 관리자 권한을 묻고, `--noadmin` 을 붙여 실행하면 묻지 않습니다.
 
 배포본에는 Qt for Python(LGPL-3.0)이 함께 들어가므로 고지 파일 `THIRD-PARTY-NOTICES.txt` 가 같이 놓입니다.
@@ -162,8 +174,8 @@ exe 는 시작할 때 관리자 권한을 묻고, `--noadmin` 을 붙여 실행�
 ## 개발
 
 ```powershell
-python Tools\MacroEditor\selftest.py     # 데이터 모델·검증 규칙. 화면 없음
-python Tools\MacroEditor\guitest.py      # 편집기 코드 경로. 창을 띄우지 않고 입력도 보내지 않음
+python Tools\MacroEditor\selftest.py                  # 데이터 모델·검증 규칙. 화면 없음
+.venv\Scripts\python.exe Tools\MacroEditor\qttest.py  # 편집기 화면 코드. 창을 띄우지 않고 입력도 보내지 않음
 ```
 
 코드 구조는 [Docs/Architecture.md](Docs/Architecture.md), 환경 기록과 알려진 문제는 [Docs/Environment.md](Docs/Environment.md) 에 있습니다.

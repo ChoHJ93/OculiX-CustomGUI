@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Qt 편집기 진입점. 실행 파일 배포본(`Tools\\Build\\build-release.ps1`)도 이 파일로 시작한다.
+"""편집기 진입점. 실행 파일 배포본(`Tools\\Build\\build-release.ps1`)도 이 파일로 시작한다.
 
-실행 (개발용 가상 환경에서)
-    .venv\\Scripts\\python.exe Tools\\MacroEditorQt\\app.py [macro.json]
+실행 (개발용 가상 환경에서. 루트의 「매크로 편집기.bat」 이 이렇게 띄운다)
+    .venv\\Scripts\\python.exe Tools\\MacroEditor\\app.py [macro.json]
 
     --shot out.png   창을 그림으로 저장하고 끝낸다. 포커스를 가져가지 않고
                      설정도 저장하지 않는다. 눈으로 확인할 때 쓴다
@@ -10,7 +10,7 @@
     --noadmin        (실행 파일) 관리자 권한을 묻지 않고 일반 권한으로 뜬다.
 
 사용자의 `layout.json` 을 건드리지 않으려면 `OCULIX_EDITOR_SETTINGS` 로 다른
-파일을 가리킨다 (tkinter 편집기와 같은 규칙).
+파일을 가리킨다.
 """
 
 import argparse
@@ -114,6 +114,11 @@ def save_shot(window, path):
     return window.grab().save(path)
 
 
+def crash_log_path():
+    """편집기 기록 파일. 프로젝트(배포본이면 exe 옆)의 Logs 폴더다."""
+    return os.path.join(workspace.PROJECT, "Logs", "editor-crash.log")
+
+
 def crash_log(stage):
     """시작 중 죽었을 때 흔적을 남긴다. 적은 파일의 경로를 돌려준다.
 
@@ -125,7 +130,7 @@ def crash_log(stage):
                 datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), stage,
                 sys.version.replace("\n", " "), sys.executable, os.getcwd(),
                 traceback.format_exc()))
-    for path in (os.path.join(workspace.PROJECT, "Logs", "editor-crash.log"),
+    for path in (crash_log_path(),
                  os.path.join(tempfile.gettempdir(), "oculix-editor-crash.log")):
         try:
             folder = os.path.dirname(path)
@@ -166,6 +171,9 @@ def run(argv=None):
     if not args.shot and relaunch_elevated(sys.argv[1:] if argv is None else argv):
         return 0
 
+    # 콘솔 없이 떠도 Qt 의 치명 오류와 처리되지 않은 예외가 파일에 남게 한다
+    import diagnostics
+    diagnostics.install(crash_log_path())
     app = create_app()
     from main_window import MainWindow
     window = MainWindow()

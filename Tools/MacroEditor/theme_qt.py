@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""다크 테마 (Qt). 색은 tkinter 편집기와 같은 값(`theme.py`)을 쓴다."""
+"""다크 테마. 색은 `colors.py` 의 값을 쓴다."""
 
 import shared_path  # noqa: F401  (import 경로)
 
@@ -10,7 +10,7 @@ import colors as theme
 
 FONT_FAMILY = u"맑은 고딕"
 MONO_FAMILY = "Consolas"
-FONT_PIXELS = 12            # tkinter 편집기의 9pt 와 같은 크기
+FONT_PIXELS = 12            # 예전 tkinter 편집기의 9pt 와 같은 크기
 
 
 def font(pixels=FONT_PIXELS, bold=False, mono=False):

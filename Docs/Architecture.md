@@ -6,19 +6,19 @@
 
 * 위치는 줄 번호가 아니라 **파일·클래스·함수 이름**으로 적는다. 줄 번호는 금방 틀린다.
 * 파일 책임, 실행 흐름, 노드 추가 절차가 바뀌면 같은 작업 안에서 이 문서도 고친다.
-* 기준 시점: 2026-11-10, `feature/release-ux` (배포 준비: 경로 찾기, 환경 점검,
-  실행 취소, 검색 팔레트, 다크 메뉴 막대).
+* 기준 시점: 2026-11-12, `feature/qt-migration` — 편집기를 tkinter 에서 PySide6(Qt)로
+  옮기고 tkinter 화면 코드를 지운 뒤. 옮긴 과정과 그때 정한 것은 `Docs\Qt-Migration.md`.
 
 ---
 
 ## 1. 한눈에 보기
 
 ```text
- ┌──────────────── 편집기 (CPython 3 + tkinter) ────────────────┐
- │ macro_editor.MacroEditorApp                                  │
- │   ├ node_canvas.NodeCanvas   그래프 편집                     │
- │   ├ 속성 패널                schema 표를 읽어 폼을 자동 생성 │
- │   └ runner.Job              java 프로세스 실행 / stdout 수신 │
+ ┌──────────────── 편집기 (CPython 3 + PySide6) ────────────────┐
+ │ main_window.MainWindow  ── document.Document (매크로·실행 취소)│
+ │   ├ graph\  GraphScene/GraphView + GraphActions  그래프 편집 │
+ │   ├ properties\PropertyPanel  schema 표를 읽어 폼을 자동 생성 │
+ │   └ run_control.RunControl → runner.Job  java 실행 / stdout   │
  └──────┬──────────────────────────────────────────▲────────────┘
         │ 저장                                     │ stdout 줄 (로그)
         ▼                                          │
@@ -41,8 +41,10 @@
 * 편집기와 엔진은 **별도 프로세스**다. 둘을 잇는 것은 macro.json, stdout 줄,
   `Logs\` 아래 파일 두 개뿐이다.
 * OculiX API 를 부르는 것은 엔진(`macro_engine`, `scale_runtime`, `pixel_util`)뿐이다.
-  편집기의 화면 집기·캡처는 tkinter / GDI 로 직접 하거나 `Scripts\Tests\` 의
+  편집기의 화면 집기는 Qt 와 Win32 로 직접 하고, 캡처와 좌표계 대조는 `Scripts\Tests\` 의
   보조 `.sikuli` 를 별도 프로세스로 돌린다 (`runner.capture_region`, `read_pixel_via_oculix`).
+* 편집기는 **모니터별 DPI 를 인식하는** 프로세스다. Qt 가 주는 좌표는 그대로 매크로(OculiX)
+  좌표이고, Win32 를 직접 부를 때만 물리 좌표가 오가므로 `coords.py` 로 바꾼다.
 
 ---
 
@@ -64,75 +66,70 @@
 |---|---|
 | `RunMacro.sikuli\RunMacro.py` | 범용 실행기. `--from=`, `--resume`, `--pause-file=`, `--simulate-client=`, `--simulate-screen=` 를 해석하고 `make_engine()` → `run()`. 종료 코드 0 성공 / 1 실패 / 2 정의 오류 |
 
-### Tools\MacroEditor — 편집기 (Python 3 + tkinter, 외부 패키지 없음)
+### Tools\MacroEditor — 편집기 (Python 3 + PySide6)
+
+PySide6 하나만 쓴다 (`requirements.txt`, 버전 고정). 소스로 띄울 때는 프로젝트 루트의
+`.venv` 를 쓴다 (`매크로 편집기.bat`). 받는 사람은 실행 파일 배포본을 쓴다.
+
+**화면 코드**
 
 | 파일 | 책임 |
 |---|---|
-| `macro_editor.py` | `MacroEditorApp`: 메뉴, 도킹 패널, 라이브러리·하위 매크로 관리, 속성 패널, 설정·감시 대화상자, 실행·일시정지·로그. `ConditionEditor`: 조건 편집 위젯 |
-| `node_canvas.py` | `NodeCanvas`: 노드 그리기, 선택, 연결, 이동, 복사/붙여넣기, 우클릭 메뉴 |
-| `schema.py` | 노드·조건의 **편집기용 정의표** (`STEP_TYPES`, `CONDITION_TYPES`, `COMMON_FIELDS`). 폼 생성과 노드 요약 글(`summarize`)이 이 표를 쓴다 |
-| `model.py` | `Macro`: 파일 로드/저장, 트리 형식 경로 조작, 이미지 누락·위험 검사. tkinter 비의존 |
-| `runner.py` | java 실행 (`Job`), 일시정지 신호 파일, `resume.json` 읽기, 영역 캡처·픽셀 읽기 보조 실행 |
-| `nodeclip.py` | 노드 복사 꾸러미: id 재발급, 이미지 따라 복사, 이름 충돌 처리 |
-| `docking.py` | 4영역 패널 도킹. 레이아웃이 바뀌면 패널을 **다시 짓는다** (`save_state`/`restore_state`). 분할선은 끄는 동안 안내선만 옮기고 멈추거나 놓을 때 배치한다 — Tk 는 위젯 100여 개를 다시 배치하는 데 0.1~0.25초가 걸려서(실측) 움직임마다 배치하면 커서를 못 따라온다 |
-| `project_panel.py` | Macros 폴더 트리와 이미지 미리보기 |
-| `imagepicker.py` / `keypicker.py` / `pickers.py` | 이미지 고르기 / 키 조합 고르기 / 화면에서 좌표·색·영역 집기 오버레이 |
-| `imagecache.py` | PNG 썸네일 캐시 (`zoom`/`subsample` 조합) |
-| `pnginfo.py` | PNG 의 투명 픽셀·DPI 검사 (OculiX 마스크 크기 버그 예방) |
-| `screenutil.py` | 논리 ↔ 물리 좌표 변환, GDI 픽셀 읽기, 지점의 창 정보(`window_at`: 제목·클래스·안쪽 사각형·프로세스) |
-| `runlog.py` | `Logs\Runs\` 실행 로그 파일 (최근 60개) |
-| `hotkey.py` | 실행 중에만 등록하는 전역 단축키 (F6 일시정지). 등록 스레드를 띄우기 전에 메인에서 `gc.collect()` 한다 (11절) |
-| `notify.py` | Windows 토스트 알림 (PowerShell `-EncodedCommand`) |
-| `settings.py` / `theme.py` | `layout.json` 개인 설정 (`OCULIX_EDITOR_SETTINGS` 로 다른 파일 지정 가능) / 다크 테마 |
-| `paths.py` | 프로젝트 루트(파일 위치에서 계산)와 Java·OculiX JAR 찾기. **경로 상수는 여기에만 있다.** tkinter 비의존 |
-| `envcheck.py` | 실행 환경 점검 (`run_checks`: Python, Java, JAR, 프로젝트 파일, 화면보호기, 권한)과 점검 창 (`show`). 읽기만 한다 |
-| `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`). tkinter 비의존 |
-| `keynames.py` | OculiX 키 이름 60개, 조합키, `describe`. 두 편집기의 키 선택 창이 함께 쓴다. 화면 도구 비의존 |
-| `colors.py`, `textsearch.py` | 색 상수 / 목록을 글자로 거르는 규칙(`filter_items`). 화면 도구 비의존. `theme.py` 와 `widgets.py` 가 다시 내보내고, Qt 편집기는 이쪽을 직접 쓴다 (tkinter 를 불러오지 않으려고) |
-| `helptext.py` | 두 편집기가 함께 쓰는 긴 글과 상수 (`SHORTCUT_HELP`, `RECENT_LIMIT`, `NODE_ID_RE`, `LINKABLE_PREFIXES`). 화면 도구 비의존 |
-| `widgets.py` | 공용 위젯: `Tooltip`/`tip`, `MenuBar`(다크 메뉴 막대), `SearchPalette`+`filter_items`, `dark_titlebar` |
-| `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` | 테스트. 9절 참조 |
-| `testdata\Example\` | 테스트가 읽는 매크로와 이미지 (트리 형식 예제, `never_matches.png`). 사용자의 `Macros\` 대신 이것을 쓴다 |
-
-### Tools\MacroEditorQt — Qt 편집기 (개발 중, PySide6)
-
-tkinter 편집기를 대체하려고 만드는 중이다. 계획·단계·결정은 `Docs\Qt-Migration.md`.
-화면과 무관한 모듈은 위 `Tools\MacroEditor` 것을 그대로 import 한다. 실행과 테스트는 `.venv` 의 Python 으로 한다.
-
-| 파일 | 책임 |
-|---|---|
-| `app.py` | 진입점. `create_app()`, 시작할 매크로 정하기, `--shot` (창을 PNG 로 저장하고 끝냄), 시작 실패 기록 |
-| `main_window.py` | `MainWindow`: 메뉴, 툴바, 상태줄, 도킹 패널, 설정 저장·복원, 열기·저장·예제·최근. 대화상자는 `ask_*`/`show_*` 로만. 아직 옮기지 않은 동작은 `PENDING` 표 |
-| `document.py` | `Document`: 열린 매크로의 상태. 로드/저장, `mark_dirty()`, 실행 취소(`history` 스냅샷), 참조 → 경로. 시그널 `changed`/`titleChanged`/`historyChanged` |
+| `diagnostics.py` | 콘솔 없이 떠도 Qt 치명 오류(그때의 Python 호출 위치와 최근 Qt 메시지), 처리되지 않은 예외, 충돌을 `Logs\editor-crash.log` 에 남긴다. `app.run` 이 건다 |
+| `app.py` | 진입점. `create_app()`(테마, 한국어 Qt 글), 실행 파일의 관리자 권한 재실행(`relaunch_elevated`, `--noadmin`), 시작할 매크로 정하기, `--shot` (창을 PNG 로 저장하고 끝냄), 시작 실패 기록 |
+| `main_window.py` | `MainWindow`: 메뉴, 툴바, 상태줄, 도킹 패널, 설정 저장·복원, 열기·저장·예제·최근, 검사(F7)와 노드 표식. 대화상자는 `ask_*` / `show_*` / `run_dialog` 로만 띄운다 (테스트가 바꿔 끼운다). 형식(그래프/트리)에 따라 갈리는 동작을 나눠 넘긴다 |
+| `document.py` | `Document`: 열린 매크로의 상태. 로드/저장, `mark_dirty()`, 실행 취소(`history` 스냅샷), 트리→그래프 변환, 참조 → 경로, 감시 후보와 감시 대상 검사. 시그널 `changed`/`titleChanged`/`historyChanged` |
 | `workspace.py` | 매크로 폴더 위치와 목록. `workspace.MACROS_DIR` 은 부를 때마다 읽는다 (테스트가 바꿔 끼운다) |
-| `graph\items.py`, `graph\view.py` | 노드·연결선 항목 / `GraphScene`(데이터를 직접 고치고 `on_modified` 호출), `GraphView`(이동·확대·연결 끌기, 키·우클릭·끌어다 놓기) |
+| `graph\items.py`, `graph\view.py` | 노드·연결선 항목 (`GROUP_COLORS`, 썸네일, 검사 표식) / `GraphScene`(데이터를 직접 고치고 `on_modified` 호출), `GraphView`(이동·확대·범위 선택·연결 끌기, 키·우클릭·끌어다 놓기) |
 | `graph\actions.py` | `GraphActions` (`window.editing`): 추가·삭제·복사/붙여넣기·복제·정렬·찾기·호출 대상 검사·우클릭 메뉴 내용. 고친 뒤 `_commit()` |
-| `macro_files.py` | `MacroFiles`: 매크로 이름 변경·복제·삭제·폴더로 정리·새 하위 매크로. 부르는 곳의 참조(호출 노드, 감시 목록)를 함께 고친다 |
+| `tree_view.py` | `StepTree` (`window.tree`): 트리 형식(`steps`) 매크로의 보기와 단계 조작. 자리는 경로 튜플로 가리킨다. 고친 뒤 `_changed()` |
+| `properties\form.py` | `PropertyPanel`: 스키마 필드 → 입력 위젯 (`build_field`), 아직 안 들어간 입력 반영(`flush`), 대화상자가 칸을 빌리는 동안의 `quiet`, forEach·호출 인자 편집, 칸 옆 집기 버튼(`_pick`) |
+| `properties\condition.py`, `values.py` | 조건 편집기(재귀)와 조건 편집 창 / 칸의 글자 ↔ 저장 값 변환 |
+| `dialogs\__init__.py` | `exec_dialog` (숨겨도 끝나지 않는 대화상자 띄우기), `ok_cancel` |
 | `dialogs\macro_settings.py` | 매크로 설정 창: 이름, 실행 설정, `ParamEditor`(매개변수), `ScalingEditor`(해상도 대응). 초안에 편집하고 [확인] 때 넣는다 |
 | `dialogs\watch.py`, `environment.py` | 감시 설정 창 / 환경 점검 창 (`envcheck.run_checks` 결과 표시, Java·JAR 위치 지정) |
-| `picking\overlay.py`, `screen.py` | 화면을 덮고 클릭·드래그를 받는 창 (`PickSession`) / 픽셀 색·그 자리의 창 읽기 (Win32 물리 좌표 변환 포함) |
-| `picking\actions.py` | `PickActions` (`window.picking`): 속성 패널의 [찍기]·[드래그]·[캡처]·[선택] 이 부르는 동작, 찍은 값 → 기준 좌표 변환, 좌표계 대조 |
+| `picking\overlay.py`, `screen.py` | 화면을 덮고 클릭·드래그를 받는 창 (`PickSession`, 모니터마다 하나) / 픽셀 색, 그 자리의 창, 창 노드 좌표계의 커서 위치 (Win32 물리 좌표 변환 포함) |
+| `picking\actions.py` | `PickActions` (`window.picking`): 속성 패널의 [찍기]·[드래그]·[캡처]·[선택]·키 [선택...] 이 부르는 동작, 찍은 값 → 기준 좌표 변환, 좌표계 대조, 기준 창 등록 |
 | `picking\images.py`, `keys.py` | 이미지 선택 창과 `scan_images` / 키 선택 창과 Qt 키 → OculiX 키 이름 |
-| `run_control.py` | `RunControl` (`window.runs`): 실행·중지·일시정지·이어서 실행, 실행기 출력 받기(시그널), 전역 F6, 실행 로그 파일, 종료 알림 |
+| `macro_files.py` | `MacroFiles` (`window.files`): 매크로 이름 변경·복제·삭제·폴더로 정리·새 하위 매크로. 부르는 곳의 참조(호출 노드, 감시 목록)를 함께 고친다 |
 | `image_files.py` | `ImageFiles` (`window.images`): 이미지 지정·이름 변경·삭제, 사용처 찾기 |
+| `run_control.py` | `RunControl` (`window.runs`): 실행·중지·일시정지·이어서 실행, 실행기 출력 받기(시그널), 전역 F6, 실행 로그 파일, 종료 알림 |
 | `scaling_qt.py` | 해상도 대응의 지금 상태(기준 창의 현재 크기)와 검사 경고 |
-| `tree_view.py` | `StepTree`: 트리 형식(`steps`) 매크로의 보기와 단계 조작. 자리는 경로 튜플로 가리킨다. 고친 뒤 `_changed()` |
-| `properties\form.py` | `PropertyPanel`: 스키마 필드 → 입력 위젯 (`build_field`), 아직 안 들어간 입력 반영(`flush`), forEach·호출 인자 편집 |
-| `properties\condition.py`, `values.py` | 조건 편집기(재귀)와 조건 편집 창 / 칸의 글자 ↔ 저장 값 변환 |
 | `palette.py` | `SearchPalette`: 노드 추가 검색(Tab)과 노드 찾기(Ctrl+F)가 함께 쓰는 팝업 |
-| `panels\library.py`, `project.py`, `log.py` | 매크로 라이브러리·하위 매크로 목록 / 프로젝트 트리와 미리보기 / 실행 로그 |
-| `shared_path.py` | import 경로. 다른 모듈보다 먼저 import 한다. **이 폴더의 모듈 이름은 `Tools\MacroEditor` 것과 겹치면 안 된다** (`qttest` 가 확인) |
-| `coords.py` | Win32 물리 좌표 ↔ 매크로(OculiX) 좌표. Qt 는 DPI 인식 프로세스라 Win32 직접 호출이 물리 좌표를 준다. Qt 비의존 |
-| `theme_qt.py` | 다크 테마 (`QPalette`), 글꼴. 색은 `theme.py` 상수 |
-| `qttest.py` | 화면 코드 검증. 창을 띄우지 않는다 (offscreen), 설정·로그 격리 |
-| `requirements.txt` | PySide6-Essentials 고정 버전 |
+| `panels\library.py`, `project.py`, `log.py` | 매크로 라이브러리·하위 매크로 목록 / 프로젝트 트리와 미리보기 / 실행 로그 (검사 결과 줄의 노드 id 링크) |
+| `theme_qt.py` | 다크 테마 (`QPalette`, 스타일시트), 글꼴. 색은 `colors.py` |
+| `coords.py` | Win32 물리 좌표 ↔ 매크로(OculiX) 좌표. Qt 비의존 |
+| `shared_path.py` | import 경로 (`Scripts\Common` 의 `graph_model`). 다른 모듈보다 먼저 import 한다 |
+
+**화면과 무관한 모듈** — 화면 코드 없이 import 된다. `selftest` 가 시스템 Python 으로 돌린다.
+
+| 파일 | 책임 |
+|---|---|
+| `schema.py` | 노드·조건의 **편집기용 정의표** (`STEP_TYPES`, `CONDITION_TYPES`, `COMMON_FIELDS`). 폼 생성과 노드 요약 글(`summarize`)이 이 표를 쓴다 |
+| `model.py` | `Macro`: 파일 로드/저장, 트리 형식 경로 조작, 이미지 누락·위험 검사 |
+| `runner.py` | java 실행 (`Job`), 일시정지 신호 파일, `resume.json` 읽기, 영역 캡처·픽셀 읽기 보조 실행 |
+| `nodeclip.py` | 노드 복사 꾸러미: id 재발급, 이미지 따라 복사, 이름 충돌 처리 |
+| `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`) |
+| `pnginfo.py` | PNG 의 투명 픽셀·DPI 검사 (OculiX 마스크 크기 버그 예방) |
+| `screenutil.py` | Win32 창 조회 (`client_rect`, `game_client`, `window_at`, `window_process`). 좌표는 부르는 프로세스의 것(편집기에서는 물리) |
+| `runlog.py` | `Logs\Runs\` 실행 로그 파일 (최근 60개) |
+| `hotkey.py` | 실행 중에만 등록하는 전역 단축키 (F6 일시정지). 콜백은 단축키 스레드에서 불린다 |
+| `notify.py` | Windows 토스트 알림 (PowerShell `-EncodedCommand`) |
+| `settings.py` | `layout.json` 개인 설정 (`OCULIX_EDITOR_SETTINGS` 로 다른 파일 지정 가능) |
+| `paths.py` | 프로젝트 루트(파일 위치에서 계산)와 Java·OculiX JAR 찾기. **경로 상수는 여기에만 있다** |
+| `envcheck.py` | 실행 환경 점검 (`run_checks`: Python, Java, JAR, 프로젝트 파일, 화면보호기, 권한). 읽기만 한다 |
+| `keynames.py` | OculiX 키 이름 60개, 조합키, `describe` |
+| `colors.py`, `textsearch.py` | 색 상수 / 목록을 글자로 거르는 규칙(`filter_items`) |
+| `helptext.py` | 긴 글과 상수 (`SHORTCUT_HELP`, `RECENT_LIMIT`, `NODE_ID_RE`, `LINKABLE_PREFIXES`) |
+| `selftest.py` `qttest.py` `graphtest.py` `scaletest.py` | 테스트. 9절 참조 |
+| `testdata\Example\` | 테스트가 읽는 매크로와 이미지 (트리 형식 예제, `never_matches.png`). 사용자의 `Macros\` 대신 이것을 쓴다 |
 
 ### 배포에 딸린 것
 
 | 위치 | 책임 |
 |---|---|
-| `Examples\<이름>\macro.json` | 함께 배포하는 예제. 편집기 [파일 > 예제 매크로 열기] (`open_example`) 가 `Macros\` 로 **복사한 뒤** 연다. 같은 이름이 있으면 덮어쓰지 않고 있는 것을 연다. 입력을 보내는 노드를 넣지 않는다 (`guitest` 가 확인) |
-| `Tools\Build\build-release.ps1` | Python 없이 도는 배포본 빌드 (PyInstaller, 폴더형). **Qt 편집기(`MacroEditorQt\app.py`)를 묶는다** — tkinter 는 빼고, 쓰지 않는 Qt 파일을 덜어낸다. 저장소 밖 가상환경에 설치하고 `dist\OculixMacroEditor\` 와 zip 을 만든다. `build\`, `dist\` 는 git 제외 |
+| `Examples\<이름>\macro.json` | 함께 배포하는 예제. 편집기 [파일 > 예제 매크로 열기] (`MainWindow.open_example`) 가 `Macros\` 로 **복사한 뒤** 연다. 같은 이름이 있으면 덮어쓰지 않고 있는 것을 연다. 입력을 보내는 노드를 넣지 않는다 (`selftest` 가 확인) |
+| `Tools\Build\build-release.ps1` | Python 없이 도는 배포본 빌드 (PyInstaller, 폴더형). 편집기(`MacroEditor\app.py`)를 묶는다 — tkinter 는 빼고, 쓰지 않는 Qt 파일을 덜어낸다. 저장소 밖 가상환경에 설치하고 `dist\OculixMacroEditor\` 와 zip 을 만든다. `build\`, `dist\` 는 git 제외 |
 | `Tools\Build\release-files\` | 배포본에만 들어가는 안내문 (`README.txt`, `Runtime\README.txt`, `THIRD-PARTY-NOTICES.txt`) |
 | `README.md` | 받는 사람용 설치·첫 실행 안내. 메뉴·노드 이름을 적었으므로 그 이름을 바꾸면 여기도 고친다 |
 
@@ -149,7 +146,7 @@ tkinter 편집기를 대체하려고 만드는 중이다. 계획·단계·결정
 
 ```text
 편집기 F5
-  MacroEditorApp.run_macro()
+  run_control.RunControl.run()   환경 확인 → 칸 반영(flush) → 저장 → 검사
     → runner.run_macro(path, start_node, resume)
         java -jar oculixide.jar -r RunMacro.sikuli -c -- <macro.json> [--from=] [--resume] --pause-file=Logs\pause-<pid>.flag
 RunMacro.main()
@@ -167,7 +164,7 @@ RunMacro.main()
          3. resume 경로가 있으면 그 머리 노드에서 시작
          4. _run_chain(start, 0, resume)
          5. 실패 → _save_resume() / 성공 → _clear_resume()
-편집기
+편집기 (RunControl — 실행 스레드는 시그널로만 알린다)
   stdout 줄을 실행 로그 패널 + Logs\Runs\*.log 에 기록
   [일시정지] / [재개] 표식(graph_model.PAUSED_MARK)을 보고 버튼 상태를 바꿈
   종료 코드로 성공·실패 알림, resume.json 유무로 [이어서 실행] 버튼 갱신
@@ -273,75 +270,78 @@ resolve_macro_ref → 하위 매크로 소유 검사(family_root, 파일 위치 
 
 ---
 
-## 6. 편집기 — `macro_editor.py`
+## 6. 편집기 — `main_window.py` 와 그 동작들
 
-### `MacroEditorApp` 구역 (파일 안의 `# ----` 머리줄 순서)
+### 누가 무엇을 하나
 
-| 구역 | 대표 메서드 |
+`MainWindow` 는 메뉴·툴바·패널을 만들고 그 동작을 아래 객체에 잇는다. 화면 코드의 다른 곳에서
+`QMessageBox` 를 직접 쓰지 않는다 — `ask_text` / `ask_yes_no` / `ask_save_changes` / `ask_choice` /
+`ask_open_file` / `ask_file` / `show_error` / `show_info` / `run_dialog` 를 거친다 (`qttest` 의 `Answers` 가 바꿔 끼운다).
+
+| 객체 | 맡은 일 |
 |---|---|
-| 레이아웃·패널 | `_build_menu`(`widgets.MenuBar`), `_build_toolbar`, `_build_status`, `_build_body`, `_panel_*`, `_save_*_state` / `_restore_*_state` |
-| 환경·도움말·최근 파일·예제 | `_check_environment`, `environment_blocked`, `show_environment`, `show_shortcuts`(`SHORTCUT_HELP`), `_note_recent`, `recent_macros`, `example_macros`, `open_example` |
-| 실행 취소 | `mark_dirty` → `_schedule_history` → `_commit_history`; `undo`, `redo`, `_restore_snapshot`, `_sync_history_owner` |
-| 노드 검색·찾기 | `open_node_palette`, `node_palette_items`, `add_from_palette`, `open_node_finder`, `reveal_node` |
-| 매크로 라이브러리 | `refresh_library`, `insert_call_node`, 끌어다 놓기, `rename_macro`(호출 참조 갱신 `_rewrite_call_refs`), `duplicate_macro`, `delete_macro` |
-| 하위 매크로 | `refresh_submacros`, `new_submacro`, `rename_submacro`, `delete_submacro` |
-| 프로젝트 패널 연동 | `open_macro_path`, `assign_image_to_selected`, `find_image_users`, `rename_image_references`, `check_call_targets`, `check_handler_targets` |
-| 모드 | `apply_mode`(트리/그래프 전환), `on_node_selected`, `convert_to_graph` |
-| 트리·단계 편집 | `refresh_tree`, `add_step`, `delete_step`, `move_step` (트리 형식 전용) |
-| 속성 패널 | `build_properties` → `schema.fields_for(type)` 를 돌며 `build_field`; `condition` 은 `ConditionEditor`, `target` 은 image/point/offset 묶음 |
-| 피커·해상도 | `_pick_point`, `_pick_region`, `_capture_image`, `_stored_point`/`_stored_region`(현재 화면 값을 기준 좌표로 되돌림), `_pick_screen_point`(변환 없이 저장), `_pick_window`(창 조건 세 칸 채움) |
-| 파일 | `new_macro`, `open_macro`, `save_macro`, `save_macro_as` |
-| 도구 | `edit_settings`, `edit_watch`, `_build_param_editor`, `validate_macro` |
-| 실행 | `run_macro`, `run_from_selected_node`, `resume_macro`, `toggle_pause`, `_drain_log`, `_on_run_done`, `_notify_run_done` |
+| `window.document` (`Document`) | 매크로 데이터, 수정 표시, 실행 취소, 형식(`mode`: `graph` / `tree`) |
+| `window.editing` (`GraphActions`) | 그래프 편집 동작과 노드 우클릭·빈 곳 우클릭 메뉴 |
+| `window.tree` (`StepTree`) | 트리 형식 보기와 단계 조작 |
+| `window.properties` (`PropertyPanel`) | 고른 노드(단계)의 폼 |
+| `window.files` / `window.images` | 매크로 파일 / 이미지 파일 조작 |
+| `window.picking` (`PickActions`) | 화면 집기, 캡처, 이미지·키 고르기, 좌표계 대조 |
+| `window.runs` (`RunControl`) | 실행과 실행 로그 |
 
 ### 실행 취소가 도는 방식
 
-편집 동작마다 되돌리는 코드를 두지 않는다. **매크로 데이터를 고치는 모든 코드가 `mark_dirty()` 를
-부른다**는 약속 하나에 걸려 있다.
+편집 동작마다 되돌리는 코드를 두지 않는다. **매크로 데이터를 고치는 모든 코드가 `document.mark_dirty()` 를
+부른다**는 약속 하나에 걸려 있다 (`GraphActions._commit`, `PropertyPanel.changed` → `MainWindow.node_edited`,
+`StepTree._changed` 가 부른다).
 
 ```text
-mark_dirty() → _schedule_history()  350ms 뒤로 예약 (연달아 오면 다시 미룸 = 한 단계로 묶임)
-_commit_history()                   끄는 중(canvas.dragging())이면 또 미룸
+mark_dirty()                        350ms 타이머를 다시 건다 (연달아 오면 한 단계로 묶임)
+_commit_history()                   끄는 중(view.dragging())이면 또 미룸
   → history.commit(macro.data)      지난 스냅샷과 다르면 undo 쪽에 쌓음
 undo() / redo()
-  → flush_property_edits            속성칸에 치던 값 먼저 반영
-  → history.undo(data)              아직 기록 안 된 변경도 여기서 기록한 뒤 되돌림
-  → _restore_snapshot               같은 dict 를 비우고 채움 → apply_mode() 로 화면 다시 지음
+  → properties.flush()              속성칸에 치던 값 먼저 반영
+  → flush_history()                 아직 기록 안 된 변경도 기록한 뒤 되돌림
+  → _step                           같은 dict 를 비우고 채움 → changed("restore") → 화면을 다시 지음
 ```
 
-* 기록의 주인은 `Macro` **객체**다. `self.macro` 가 다른 객체로 바뀌면 `apply_mode` 안의
-  `_sync_history_owner` 가 기록을 비운다. 되돌릴 때 `self.macro` 를 새로 만들면 안 되는 이유다.
+* 같은 dict 를 비우고 채우므로 **노드 dict 는 새 객체가 된다.** 노드를 붙들어 두는 코드는
+  `Document.changed` 뒤에 id 로 다시 찾는다. 트리→그래프 변환도 같은 방식이라 실행 취소로 되돌아온다.
 * `lastSelected` 는 스냅샷에서 뺀다 (`history.IGNORED_KEYS`). 노드를 눌러 보기만 해도 바뀌는 값이다.
 * 파일 조작(이미지 복사, 매크로 이름 변경, 하위 매크로 삭제)은 되돌려지지 않는다. 데이터만 되돌린다.
+* 대화상자(매크로 설정, 감시 설정, 조건 편집 창)는 초안에 편집하고 [확인] 때 넣는다. 속성 패널의 칸을 빌리는 동안
+  `PropertyPanel.quiet` 를 올려 수정으로 기록되지 않게 한다.
 
 ### 검사 결과 표시
 
-`validate_macro` → `_mark_problem_nodes` 가 메시지 속의 노드 id (`NODE_ID_RE`) 를 찾아
-`NodeCanvas.set_problems({id: "err"|"warn"})` 로 넘기고, 캔버스가 노드 모서리에 표식을 그린다.
-로그에서는 `LINKABLE_PREFIXES` 로 시작하는 줄(검사 결과)의 id 만 누를 수 있다 (`_insert_log`, `_on_log_link`).
+`MainWindow.validate_macro` → `_mark_problem_nodes` 가 메시지 속의 노드 id (`NODE_ID_RE`) 를 찾아
+`window.problems = {id: "err"|"warn"}` 에 두고, `NodeItem` 이 노드 모서리에 표식을 그린다.
+로그에서는 `LINKABLE_PREFIXES` 로 시작하는 줄(검사 결과)의 id 만 누를 수 있다 (`panels\log.py` 의 `link_spans`).
 실행 로그의 `(n12)` 는 호출된 매크로의 노드일 수 있어서 바로가기로 삼지 않는다.
 
 ### 필드 타입과 위젯
 
-`schema` 의 필드 `type` 은 `build_field` 의 분기로 위젯이 된다.
+`schema` 의 필드 `type` 은 `PropertyPanel.build_field` 의 분기로 위젯이 된다.
 
-* 입력: `bool`, `choice`, `keycombo`, `macro_ref`, `param_name`, `foreach`, `call_args`, `text`, 그 밖(`str`/`int`/`float` 등 한 줄 입력)
-* 집기 버튼 (`_add_field_buttons`): `image`, `point`, `points`, `rgb`, `region`,
-  `screenpoint`(해상도 변환·화면 밖 경고 없이 찍은 그대로), `window`(창을 눌러 `title`/`windowClass`/`process` 채움)
-* 글자 ↔ 값 변환: `_value_to_text`, `_text_to_value` (`int`, `float`, `points`, `tolerance` …)
-* 특수: `condition` → `ConditionEditor`, `target` → `build_properties` 안에서 image/point/targetOffset 으로 펼침
+* 입력: `bool`, `choice`, `keycombo`(키 선택 창), `macro_ref`, `param_name`, `foreach`, `call_args`, `text`,
+  그 밖(`str`/`int`/`float`/`point` 등 한 줄 입력, `_build_entry`)
+* 칸 옆 버튼 (`form.PICK_BUTTONS` → `_pick` → `window.picking`): `image`([캡처]·[선택]), `point`, `points`([추가]),
+  `rgb`(그 자리의 좌표도 채움), `region`([드래그]), `screenpoint`(해상도 변환·화면 밖 경고 없이 **창 노드 좌표계**로),
+  `window`(창을 눌러 `title`/`windowClass`/`process` 채움)
+* 글자 ↔ 값 변환: `properties\values.py` 의 `value_to_text`, `text_to_value` (틀리면 한국어 이유를 담은 `ValueError`)
+* 특수: `condition` → `ConditionEditor`, `target` → `build_any` 안에서 image/point/targetOffset 으로 펼침
 * `space` 필드는 `field_visible()` 이 해상도 대응 매크로에서만 보여 준다.
+* **스키마에 새 필드 타입을 넣으면 `build_field` 에 대응을 더해야 한다** — `qttest` 의 "스키마의 필드 타입을 모두 안다" 가 잡는다.
 
-### 캔버스 — `node_canvas.NodeCanvas`
+### 노드 그래프 — `graph\`
 
-* 노드 색은 `schema.STEP_TYPES[type]["group"]` → `GROUP_COLORS`. 없는 그룹이면 `DEFAULT_COLOR`.
-* 노드 아래 요약 줄은 `schema.summarize()` 의 `—` 뒤 부분 (`_detail`).
+* 노드 색은 `schema.STEP_TYPES[type]["group"]` → `graph\items.GROUP_COLORS`. 없는 그룹이면 `DEFAULT_COLOR`.
+* 노드 아래 요약 줄은 `schema.summarize()` 의 `—` 뒤 부분.
 * 핀 목록은 `graph_model.exec_pins(type)`. 썸네일은 `schema.image_params()` 로 이미지 필드를 찾는다.
-* 노드 추가: `add_node(stype)` → `schema.new_step(stype)` + `Graph.add_node`. 호출 노드는 `add_call_node(ref)`.
-* Tab / 빈 곳 더블클릭 / 우클릭 메뉴 첫 줄 → `app.open_node_palette` (이름으로 검색해 추가).
+* 노드 추가: `GraphActions.add_node(stype)` → `schema.new_step(stype)` + `Graph.add_node`. 호출 노드는 `add_call_node(ref)`.
+* Tab / 빈 곳 더블클릭 / 우클릭 메뉴 첫 줄 → `MainWindow.open_node_palette` (이름으로 검색해 추가).
   팔레트 목록은 `schema.STEP_TYPES` 에서 만들어지므로 노드를 추가해도 따로 등록할 것이 없다.
-* `reveal_node(id)` 는 고르고 가운데로 옮긴다. `center_on_node` 는 보는 위치만, `focus_node` 는 선택만 바꾼다.
-* `dragging()` — 노드를 끌거나 연결선을 긋는 중. 편집기가 실행 취소 기록을 끊지 않는 데 쓴다.
+* `reveal_node(id)` 는 고르고 가운데로 옮긴다. `view.center_on_node` 는 보는 위치만 바꾼다.
+* `view.dragging()` — 노드를 끌거나 연결선을 긋는 중. 실행 취소 기록을 끊지 않는 데 쓴다.
 
 ---
 
@@ -350,7 +350,7 @@ undo() / redo()
 말단 노드(흐름을 바꾸지 않는 동작)를 추가할 때 고칠 곳이다.
 
 1. **`schema.STEP_TYPES`** 에 항목 추가 — `label`, `group`, `fields`.
-   새 그룹이면 `node_canvas.GROUP_COLORS` 에도 색을 넣는다.
+   새 그룹이면 `graph\items.GROUP_COLORS` 에도 색을 넣는다.
 2. **`schema.summarize`** — 노드 요약 줄이 필요하면 분기 추가.
    이미지 필드 이름이 `image` 가 아니면 `schema.image_params` / `rewrite_images` 도 본다
    (썸네일, 이미지 이름 변경, 복사/붙여넣기가 이것을 쓴다).
@@ -359,11 +359,13 @@ undo() / redo()
    한글 서식 문자열은 `u"..."`. 전역 함수(`click()` 등) 대신 `self.screen` / `Region` 메서드.
 4. **`graph_model.validate_node_params`** — 필수 필드 검사 (오류) / 주의할 점 (cautions).
 5. 핀이 `next` + `fail` 이 아니면 `graph_model.EXEC_PINS`, `SKIP_PINS`, `NO_FAIL_PIN`.
-6. 새 필드 `type` 이 필요하면 `MacroEditorApp.build_field`(와 필요하면 `_add_field_buttons`, `_text_to_value`).
-7. 좌표를 갖는 노드면 해상도 대응: 엔진은 `_map_point`/`_make_region`, 편집기는 `_stored_point`/`_stored_region`.
+6. 새 필드 `type` 이 필요하면 `PropertyPanel.build_field`(와 필요하면 `form.PICK_BUTTONS`,
+   `PickActions.pick_into`, `values.text_to_value`).
+7. 좌표를 갖는 노드면 해상도 대응: 엔진은 `_map_point`/`_make_region`, 편집기는 `PickActions.stored_point`/`stored_region`.
    게임 창과 무관한 화면 좌표(예: `moveWindow.point`)는 변환하지 않는다 — 필드 타입을 `screenpoint` 로 둔다.
 8. **테스트** — `selftest.py` 의 `engine_steps` 목록에 이름 추가 (스키마와 대조한다).
-   `guitest.py` 는 `STEP_TYPES` 전체의 폼 생성을 자동으로 돈다. 실행 확인은 `graphtest.py` 에 사례 추가.
+   `qttest.py` 는 `STEP_TYPES` 전체를 그래프와 트리에 추가하고 폼을 만드는 것을 자동으로 돈다.
+   실행 확인은 `graphtest.py` 에 사례 추가.
 9. **문서** — `Docs\Macro-Format.md` 의 "단계 종류" 절.
 
 **흐름 노드**(`if`/`repeat`/`call`/`break` 같은 것)는 `_dispatch` 가 아니라
@@ -375,7 +377,7 @@ undo() / redo()
 `graph_model.CONDITION_TYPES` + `Engine.evaluate` + `schema.CONDITION_TYPES` + `schema.describe_condition`.
 감시 조건으로 쓸 수 있는 화면 조건이면 `macro_engine._SCREEN_CONDITIONS` 에도 넣는다
 (감시는 기다리지 않고 한 번만 본다 — `_instant`).
-`selftest.py` / `guitest.py` 가 두 `CONDITION_TYPES` 가 같은지 대조한다.
+`selftest.py` 가 두 `CONDITION_TYPES` 가 같은지 대조하고, `qttest.py` 가 모든 조건 종류의 편집기를 만든다.
 
 ---
 
@@ -387,43 +389,45 @@ undo() / redo()
 |---|---|---|
 | 실행 인자 | `RunMacro.main` | `runner.run_macro` |
 | 일시정지 신호 | `PauseGate` (`--pause-file`) | `runner.Job.pause` / `unpause`, `PAUSE_FILE` |
-| 일시정지 로그 표식 | `graph_model.PAUSED_MARK` / `RESUMED_MARK` 를 찍음 | 같은 상수로 줄을 읽음 (`_note_pause_line`) |
+| 일시정지 로그 표식 | `graph_model.PAUSED_MARK` / `RESUMED_MARK` 를 찍음 | 같은 상수로 줄을 읽음 (`RunControl._note_pause_line`) |
 | 재개 파일 | `macro_engine.RESUME_FILE` 쓰기·지우기 | `runner.RESUME_FILE` 읽기 (`read_resume`) |
-| 노드 id 로그 | `_log_entry` 가 `(n12)` 를 붙임 | 캔버스 머리줄의 id 와 대조 |
+| 노드 id 로그 | `_log_entry` 가 `(n12)` 를 붙임 | 노드 머리줄의 id 와 대조 |
 | 노드·조건 목록 | `_dispatch`, `evaluate`, `graph_model.CONDITION_TYPES` | `schema.STEP_TYPES`, `CONDITION_TYPES` |
 | 좌표 변환 | `graph_model.Transform` (공유) | 같은 클래스 |
-| 창 노드 좌표계 | `window_util` 이 창을 다룰 때만 스레드를 DPI 비인식 문맥으로 바꿈 | 편집기가 DPI 비인식 프로세스라 [찍기] 값이 같은 좌표계 |
+| 창 노드 좌표계 | `window_util` 이 창을 다룰 때만 스레드를 DPI 비인식 문맥으로 바꿈 | `screenpoint` [찍기] 가 같은 문맥으로 커서를 읽음 (`picking\screen.window_space_cursor`). 다른 좌표(매크로 좌표)와 달리 보조 모니터에서 값이 다르다 |
+| 매크로 좌표 | OculiX `Screen` 좌표 (JVM 은 DPI 인식) | Qt 좌표가 그대로 같다 (`coords.py` 머리말, 2026-11-10 실측) |
 | 프로세스 이름 | `window_util.window_process` | `screenutil.window_process` — 둘 다 실행 파일 이름(`QueryFullProcessImageName` 의 마지막 조각) |
 
 ---
 
 ## 9. 테스트
 
-모두 `python Tools\MacroEditor\<파일>` 로 돌린다 (작업 폴더 무관). 결과는 `PASS`/`FAIL` 줄과 끝의 합계.
+`qttest.py` 는 PySide6 가 있어야 하므로 **`.venv` 의 Python** 으로 돌린다. 나머지는 시스템 Python 으로도 된다.
+작업 폴더와 무관하다. 결과는 `PASS`/`FAIL` 줄과 끝의 합계.
 
 | 파일 | 대상 | 필요한 것 | 입력을 보내나 |
 |---|---|---|---|
-| `selftest.py` | 스키마·데이터 모델·검증 규칙·변환 계산 (GUI 없음) | 없음 | 아니오 |
-| `guitest.py` | 편집기 코드 경로. 위젯 생성 함수를 직접 부름 (창은 띄우지 않음) | tkinter | 아니오 |
+| `selftest.py` | 스키마·데이터 모델·검증 규칙·변환 계산·실행 로그·이어서 실행 기록·전역 단축키·예제 (화면 없음) | 없음 | 아니오 (F24 를 잠깐 전역 등록한다) |
+| `qttest.py` | 편집기 화면 코드 전부. 창은 띄우지 않는다 (`QT_QPA_PLATFORM=offscreen`) | `.venv` (PySide6) | 아니오 |
 | `scaletest.py` | 해상도 대응. RunMacro 를 `--simulate-*` 로 실제 실행 | Java + OculiX | **아니오** (게임 켜 둬도 됨) |
 | `graphtest.py` | 그래프 실행 전체를 실제 OculiX 로 | Java + OculiX, 화면보호기 꺼짐 | **예** — 게임을 끄고 돌린다 |
 | `Scripts\Tests\GuiAutomationTest.sikuli` | OculiX 기본 기능 20항목 | `TestTarget.ps1` 창 | 예 |
 
-* 테스트는 사용자의 `Macros\` 에 기대지 않는다 (git 밖이라 새로 받은 사람에게는 없다).
-  `guitest` 는 `testdata\Example` 과 직접 만든 호출 예시로 임시 매크로 폴더를 채워
-  `macro_editor.MACROS_DIR` 로 삼는다 (`MACROS_TEST`). 실제 `Macros\RunHyperV` 의 이미지가
-  필요한 썸네일 검사만 예외이고, 없으면 `[SKIP]` 으로 적고 끝줄에 건너뜀 수를 낸다.
+* 테스트는 사용자의 `Macros\`, `layout.json`, `Logs\` 를 쓰지 않는다. `qttest` 는 `testdata\Example` 과 직접 만든
+  매크로로 임시 폴더를 채워 `workspace.MACROS_DIR` 로 삼고, 설정·실행 로그·`resume.json`·일시정지 신호 파일도
+  임시 폴더로 돌린다. 화면 집기·실행 프로세스·전역 단축키·알림은 `Answers` 가 가짜로 바꾼다.
 * `graphtest.py` 의 글자 인식 실측은 `Scripts\Tests\TestTarget.ps1` / `OcrTarget.ps1` 창이 떠 있을 때만
   돌고, 없으면 **건너뛴 채 통과**로 끝난다. 결과의 건너뜀 수를 확인한다.
 * 무엇을 고쳤을 때 무엇을 돌리는지:
 
 | 고친 곳 | 돌릴 것 |
 |---|---|
-| `graph_model.py` | `selftest` → `guitest` → `graphtest` |
+| `graph_model.py` | `selftest` → `qttest` → `graphtest` |
 | `macro_engine.py`, `RunMacro.py` | `graphtest` (해상도 관련이면 `scaletest` 도) |
 | `scale_runtime.py`, `Transform` | `selftest` → `scaletest` |
-| `schema.py`, `model.py`, `history.py`, `paths.py`, `envcheck.py` | `selftest` → `guitest` |
-| 편집기 UI 파일 | `guitest` |
+| `schema.py`, `model.py`, `history.py`, `paths.py`, `envcheck.py`, `runner.py`, `runlog.py` | `selftest` → `qttest` |
+| 편집기 화면 코드 | `qttest`, 눈으로 볼 것은 `app.py --shot` (`editor-ui-check` skill) |
+| `Tools\Build\build-release.ps1` | 빌드한 뒤 exe 를 `--noadmin --shot` 으로 띄워 본다 |
 
 최근 결과 기록은 `Docs\Environment.md` 의 "테스트 결과" 절.
 
@@ -435,7 +439,7 @@ undo() / redo()
 
 | 값 | 어떻게 정해지나 |
 |---|---|
-| 프로젝트 루트 | `paths.PROJECT` — `Tools\MacroEditor` 의 두 단계 위. 실행 파일 배포본(`paths.FROZEN`)에서는 **exe 가 놓인 폴더**. `runner`, `runlog`, `macro_editor`, 테스트가 이것을 쓴다 |
+| 프로젝트 루트 | `paths.PROJECT` — `Tools\MacroEditor` 의 두 단계 위. 실행 파일 배포본(`paths.FROZEN`)에서는 **exe 가 놓인 폴더**. `runner`, `runlog`, `workspace`, 테스트가 이것을 쓴다 |
 | 편집기 설정 `layout.json` | `settings.PATH` — `OCULIX_EDITOR_SETTINGS` → 소스 실행이면 `Tools\MacroEditor\`, 배포본이면 exe 옆 |
 | 예제 | `paths.EXAMPLES_DIR` — `<프로젝트>\Examples` |
 | `Scripts\Common` (엔진 쪽) | `RunMacro.py` / `ReadPixel.py` 의 `_add_common_to_path` — `getBundlePath()` → `__file__` → `sys.argv[0]` 순서로 `.sikuli` 위치를 얻어 계산 |
@@ -450,9 +454,9 @@ undo() / redo()
 * **실행 파일 배포본.** exe 안에는 편집기 모듈과 `graph_model` 이 묶여 있고, 엔진(`Scripts\`)은
   Java 가 디스크에서 읽으므로 exe 옆에 파일로 둔다. `__file__` 은 `_internal\` 안을 가리키므로
   새 코드에서 프로젝트 위치를 `__file__` 로 계산하지 말고 `paths.PROJECT` 를 쓴다.
-  exe 는 pythonw 와 같은 매니페스트라 **DPI 비인식**이다 (8절의 좌표계 약속이 그대로 선다).
-  관리자 권한은 `macro_editor._relaunch_elevated` 가 시작할 때 UAC 로 다시 띄워 얻는다
-  (`--noadmin` 으로 건너뜀, 배치 파일의 `noadmin` 과 같은 역할).
+  exe 도 Qt 가 시작할 때 **모니터별 DPI 인식**으로 바꾼다 (8절의 좌표계 약속은 소스 실행과 같다).
+  관리자 권한은 `app.relaunch_elevated` 가 시작할 때 UAC 로 다시 띄워 얻는다
+  (`--noadmin` 으로 건너뜀, 배치 파일의 `noadmin` 과 같은 역할). 소스로 띄울 때는 배치 파일이 묻는다.
 * 아직 고정 경로가 남은 곳: `Scripts\Tests\` 의 일회성 진단 스크립트(`*Probe.sikuli`, `SettleLive.sikuli`)의
   `sys.path.append` 와 머리 주석의 사용 예. 편집기와 실행기는 이것들을 부르지 않는다.
 
@@ -466,23 +470,29 @@ undo() / redo()
 * 엔진은 OculiX 전역 함수를 못 부른다 — `macro_engine` 머리 주석, `Environment.md` Known Issues 8.
 * Java 예외는 `Exception` 으로 안 잡힌다 — `except (Exception, Throwable)`.
 * Python 3 `round()` 는 2.7 과 다르다 — `graph_model._rounded` 를 쓴다.
-* tkinter 는 위젯 부모를 못 바꾼다 — 도킹이 패널을 다시 짓는다. 콜백 안에서 패널을 다시 지으면
-  호출 중인 위젯이 사라지므로 `after_idle` 로 미룬다 (`_repeat_mode_condition`).
+* 위젯의 콜백 안에서 속성 폼을 다시 지으면 호출 중인 위젯이 사라진다 — `PropertyPanel.rebuild_later()` 로 미룬다.
+* 치운 위젯의 부모를 `None` 으로 떼지 않는다. 잠깐 독립 창이 되고, 그 창이 지워질 때 Qt 가 열린 팝업(검색 팔레트)을
+  닫는다 — `PropertyPanel.clear()` 처럼 숨긴 부모로 옮긴 뒤 `deleteLater`.
+* 대화상자는 `QDialog.exec()` 가 아니라 `dialogs.exec_dialog()` 로 띄운다. exec 로 띄운 창은 숨기는 순간 끝나서,
+  대화상자 안의 [찍기] 가 창을 닫아 버린다.
+* `QWidget` 을 상속한 객체에 `actions` 라는 속성을 두지 않는다 (`QWidget.actions()` 를 가린다). 그래서 그래프 편집 동작이
+  `window.editing` 이다.
 * `.bak-*` 파일이 소스 옆에 많다 (git 제외). 검색 결과에 섞이므로 무시한다.
 * Jython 에서 Java `char[]` 는 `jarray.zeros(n, Character.TYPE)` 로 만든다. 타입 코드 `"c"` 는
   JNA 인자로 넘어가지 않는다 (`GetWindowText(): 2nd arg can't be coerced to char[]`) — `window_util`.
 * JVM 은 DPI 인식, 편집기는 DPI 비인식이라 Win32 창 좌표가 다르다. 창 노드는
   `SetThreadDpiAwarenessContext` 로 맞추고, 문맥과 무관하게 물리값을 주는 `DwmGetWindowAttribute`
   만 따로 환산한다 — `window_util` 머리 주석.
-* tkinter 객체를 버린 뒤 **다른 스레드에서 GC 가 돌면** `Variable.__del__` 이 메인 루프를 기다린다.
-  메인이 그 스레드를 기다리는 중이면 둘 다 멈춘다. 그래서 `hotkey.start()` 가 스레드를 띄우기 전에
-  메인에서 `gc.collect()` 한다. 증상은 속성 폼을 많이 만든 뒤 F6 등록이 "응답이 없습니다".
+* 실행 스레드와 전역 단축키 스레드는 **화면을 건드리지 않는다.** `RunControl` 의 시그널(`line`, `done`, `pause_key`)만
+  보내고 메인 스레드가 받는다. `hotkey.start()` 가 스레드를 띄우기 전에 `gc.collect()` 하는 것은 예전 tkinter 에서
+  찾은 교착(다른 스레드의 GC 가 메인을 기다림)을 막으려던 것이고, 해가 없어 그대로 둔다.
 * 편집기는 닫을 때 `layout.json` 을 쓴다. 확인용으로 띄울 때는 `OCULIX_EDITOR_SETTINGS` 로 임시 파일을
-  가리킨다 (`.claude\skills\editor-ui-check\scripts\capture-editor.ps1` 이 그렇게 한다).
-* 분할선은 **비율**(`ratios`)로 저장·복원한다. 픽셀(`sashes`)은 예전 설정 파일을 읽기 위한 것이다.
-  픽셀만 쓰면 작은 창으로 한 번 열었을 때 오른쪽·아래 패널이 구석에 밀린 채 저장돼 굳는다 — `docking`.
-* Windows 의 메뉴 막대는 OS 가 그려서 어둡게 칠할 수 없다. `root.config(menu=...)` 대신 `widgets.MenuBar` 를 쓴다.
-* `PrintWindow` 캡처는 캡처하는 쪽도 DPI 비인식이어야 크기가 맞는다. DPI 인식으로 바꾸면 물리 크기
-  비트맵 구석에 그림이 작게 그려진다. 별도 창(팔레트, 대화상자)은 찍히지 않는다.
+  가리킨다 (`editor-ui-check` skill 의 절차가 그렇게 한다).
+* 패널 배치는 `saveState` / `restoreState` (`layout.json` 의 `qt_state`) 로 저장한다. 예전 tkinter 편집기의 키
+  (`geometry`, `layout`) 는 읽지 않되 지우지도 않는다.
+* 편집기 창을 눈으로 확인할 때는 `app.py --shot out.png` 로 편집기가 스스로 찍는다. 포커스를 가져가지 않고
+  다른 창이 찍히지 않는다. 대화상자는 `WA_ShowWithoutActivating` 으로 띄워 `grab()` 한다.
+* 창 이동 좌표(`screenpoint`)는 다른 좌표와 좌표계가 다르다 (8절). 다른 좌표처럼 Qt 의 점을 그대로 넣으면
+  보조 모니터에서 엔진과 어긋난다.
 * `TestTarget.ps1` 을 `Start-Process -WindowStyle Hidden` 으로 띄우면 **폼도 숨는다**
   (`IsWindowVisible` 0, 사각형은 있음). 콘솔만 숨기려면 `-WindowStyle Hidden` 을 powershell 인자로 넘긴다.

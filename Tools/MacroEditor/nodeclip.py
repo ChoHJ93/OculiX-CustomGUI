@@ -21,9 +21,9 @@ u"""노드 복사 / 붙여넣기 - 클립보드에 담기는 꾸러미와 그것
 호출 참조
     `./이름` 은 그 매크로 가족 안에서만 뜻이 있다. 가족이 다른 곳에 붙이면
     가리킬 곳이 없다. 여기서 몰래 고치지 않는다 - 붙여넣은 뒤 기존 호출
-    검사(`MacroEditorApp.check_call_targets`)로 짚어서 로그에 알린다.
+    검사(`graph.actions.GraphActions.check_call_targets`)로 짚어서 로그에 알린다.
 
-tkinter 에 기대지 않는다. 클립보드에 넣고 빼는 것은 `node_canvas` 쪽 일이다.
+화면 코드에 기대지 않는다. 클립보드에 넣고 빼는 것은 `graph\\actions.py` 의 일이다.
 """
 
 import copy

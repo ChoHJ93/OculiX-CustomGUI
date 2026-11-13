@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Qt 편집기의 화면 코드 검증.
+"""편집기의 화면 코드 검증. 화면과 무관한 모듈은 `selftest.py` 가 본다.
 
-`guitest.py` 와 같은 방식이다: 창을 화면에 띄우지 않고 구성 함수를 직접 부른다.
-단계가 끝날 때마다 그 단계의 절을 여기에 옮긴다 (`Docs\\Qt-Migration.md` 7절).
+창을 화면에 띄우지 않고 구성 함수와 동작을 직접 부른다. 대화상자는 `Answers` 가
+바꿔 끼운 답으로 지나가고, 화면 집기·실행 프로세스·알림도 가짜로 바꾼다.
 
-실행: .venv\\Scripts\\python.exe Tools\\MacroEditorQt\\qttest.py
+실행: .venv\\Scripts\\python.exe Tools\\MacroEditor\\qttest.py
 
 * 화면에 창이 뜨지 않는다 (`QT_QPA_PLATFORM=offscreen`).
 * 사용자의 설정 파일, 실행 로그, `Macros\\` 를 읽거나 쓰지 않는다 (임시 폴더로 격리).
@@ -52,7 +52,7 @@ editor_runner.PAUSE_FILE = os.path.join(_tmp, "pause.flag")
 
 # 테스트가 보는 매크로 폴더. 저장소에 든 testdata 로 임시 폴더를 채워서 쓴다.
 # 사용자의 Macros\ 에 무엇이 있든 결과가 같고, 그 폴더를 건드릴 일도 없다.
-TESTDATA = os.path.join(shared_path.EDITOR_TK, "testdata")
+TESTDATA = os.path.join(shared_path.EDITOR, "testdata")
 MACROS_TEST = os.path.join(_tmp, "Macros")
 _real_macros = workspace.MACROS_DIR
 shutil.copytree(os.path.join(TESTDATA, "Example"),
@@ -212,6 +212,10 @@ class Answers(object):
         picking.ask_region = lambda: self._pick("region", self.region)
         picking.ask_color = lambda: self._pick("color", self.color)
         picking.window_at = lambda x, y: self.found_window
+        # 창 이동 좌표는 실제 커서를 다시 읽는다. 테스트에서는 정해 둔 변환을 쓴다.
+        self.window_space = None        # None 이면 찍은 값 그대로
+        picking.window_space = lambda point: (
+            self.window_space(point) if self.window_space else tuple(point))
         picking.capture_file = self._capture
         picking.read_pixel_oculix = lambda x, y: self.oculix_rgb
         window.ask_text = self._text
@@ -299,15 +303,11 @@ check(u"테스트가 실제 설정 파일을 건드리지 않음",
       and editor_settings.PATH.startswith(_tmp), editor_settings.PATH)
 check(u"테스트가 실제 매크로 폴더를 보지 않음",
       workspace.MACROS_DIR.startswith(_tmp) and workspace.MACROS_DIR != _real_macros)
-check(u"화면과 무관한 모듈은 tkinter 편집기 것을 쓴다",
-      os.path.dirname(os.path.abspath(editor_settings.__file__))
-      == shared_path.EDITOR_TK)
-_shadowed = sorted(
-    set(os.path.splitext(n)[0] for n in os.listdir(HERE)
-        if n.endswith(".py") or os.path.isdir(os.path.join(HERE, n)))
-    & set(os.path.splitext(n)[0] for n in os.listdir(shared_path.EDITOR_TK)
-          if n.endswith(".py")))
-check(u"두 편집기의 모듈 이름이 겹치지 않음", not _shadowed, u"%r" % (_shadowed,))
+check(u"엔진의 graph_model 은 복사본이 아니라 Scripts\\Common 의 것을 쓴다",
+      os.path.normcase(os.path.dirname(os.path.abspath(graph_model.__file__)))
+      == os.path.normcase(shared_path.COMMON))
+check(u"편집기 폴더에 graph_model 사본이 없다",
+      not os.path.exists(os.path.join(shared_path.EDITOR, "graph_model.py")))
 
 
 # ---------------------------------------------------------------------------
@@ -2718,7 +2718,13 @@ window.scene.select_ids([_move["id"]])
 app.processEvents()
 answers.point = (350, 175)
 field("point").buttons[u"찍기"].click()
-check(u"창 이동 좌표는 변환하지 않는다 (화면 좌표)", _move["point"] == [350, 175])
+check(u"창 이동 좌표는 해상도 변환을 하지 않는다", _move["point"] == [350, 175])
+answers.window_space = lambda point: (point[0] - 39, point[1] - 288)
+answers.point = (339, 1588)
+field("point").buttons[u"찍기"].click()
+check(u"창 이동 좌표는 엔진의 창 노드 좌표계로 넣는다 (보조 모니터 실측 값)",
+      _move["point"] == [300, 1300], u"%r" % (_move["point"],))
+answers.window_space = None
 scaling_qt.client_now = lambda _spec: None
 _data["settings"]["scaling"]["screen"] = [9999, 9999]
 window.scene.select_ids([_click["id"]])
@@ -3346,12 +3352,12 @@ section(u"배포본 (실행 파일)")
 import colors as shared_colors  # noqa: E402
 import textsearch  # noqa: E402
 
-check(u"Qt 편집기는 tkinter 를 불러오지 않는다 (배포본에 Tcl/Tk 를 넣지 않는다)",
+check(u"편집기는 tkinter 를 불러오지 않는다 (배포본에 Tcl/Tk 를 넣지 않는다)",
       "tkinter" not in sys.modules and "_tkinter" not in sys.modules)
 check(u"색은 화면 도구와 무관한 모듈에서 온다",
       main_window.theme is shared_colors and theme_qt.theme is shared_colors
       and os.path.dirname(os.path.abspath(shared_colors.__file__))
-      == shared_path.EDITOR_TK)
+      == shared_path.EDITOR)
 check(u"검색 규칙도 화면 도구와 무관한 모듈에서 온다",
       textsearch.filter_items([(u"이미지 클릭", u"마우스", 1), (u"대기", u"", 2)],
                               u"클릭") == [(u"이미지 클릭", u"마우스", 1)])
@@ -3373,13 +3379,55 @@ with open(_build, "rb") as _handle:
     _script = _handle.read()
 check(u"빌드 스크립트는 ASCII (PowerShell 5.1 이 BOM 없는 파일을 ANSI 로 읽는다)",
       all(byte < 128 for byte in _script))
-check(u"빌드 스크립트가 Qt 편집기를 묶고 tkinter 를 뺀다",
-      b"MacroEditorQt\\app.py" in _script and b"--exclude-module tkinter" in _script
+check(u"빌드 스크립트가 편집기(app.py)를 묶고 tkinter 를 뺀다",
+      b"MacroEditor\\app.py" in _script and b"MacroEditorQt" not in _script and b"--exclude-module tkinter" in _script
       and b"THIRD-PARTY-NOTICES.txt" in _script)
 check(u"고정한 PySide6 버전이 고지 파일의 버전과 같다",
       _pinned is not None and (u"PySide6-Essentials %s" % _pinned) in open(
           os.path.join(os.path.dirname(_build), "release-files",
                        "THIRD-PARTY-NOTICES.txt"), encoding="utf-8").read())
+
+
+# ---------------------------------------------------------------------------
+section(u"편집기가 갑자기 끝날 때의 기록")
+
+import subprocess  # noqa: E402
+
+import diagnostics  # noqa: E402
+
+_diag_log = os.path.join(_tmp, "diag", "editor-crash.log")
+_rec = diagnostics.Recorder(_diag_log)
+_rec.qt_message(1, u"평범한 경고")
+check(u"경고는 파일에 바로 쓰지 않는다 (평소에도 많다)", not os.path.exists(_diag_log))
+_rec.qt_message(2, u"심각한 오류 하나")
+check(u"심각한 오류는 바로 쓴다 (폴더도 만든다)",
+      u"심각한 오류 하나" in open(_diag_log, encoding="utf-8").read())
+try:
+    raise ValueError(u"슬롯 안의 오류")
+except ValueError:
+    _rec.exception(*sys.exc_info())
+check(u"처리되지 않은 예외를 적는다",
+      u"ValueError: 슬롯 안의 오류" in open(_diag_log, encoding="utf-8").read())
+for _i in range(diagnostics.KEEP_MESSAGES + 10):
+    _rec.qt_message(1, u"경고 %d" % _i)
+check(u"최근 메시지만 모아 둔다", len(_rec.recent) == diagnostics.KEEP_MESSAGES)
+_probe = os.path.join(TESTDATA, "fatal_probe.py")
+for _mode in ("fatal", "exception"):
+    _plog = os.path.join(_tmp, "diag", "probe-%s.log" % _mode)
+    _proc = subprocess.run([sys.executable, _probe, HERE, _plog, _mode],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    _text = open(_plog, encoding="utf-8").read() if os.path.exists(_plog) else u""
+    if _mode == "fatal":
+        check(u"Qt 치명 오류로 끝나도 이유와 Python 호출 위치가 남는다 (콘솔 없이)",
+              _proc.returncode != 0 and u"Qt 치명 오류로 끝남" in _text
+              and u"in_slot" in _text and u"probe warning before" in _text
+              and u"on_message" not in _text, _text[-300:])
+    else:
+        check(u"슬롯 안의 예외는 기록하고 편집기는 계속 돈다",
+              _proc.returncode == 7 and b"STILL_RUNNING" in _proc.stdout
+              and u"probe exception in a slot" in _text, u"%r" % (_proc.stdout[-80:],))
+check(u"편집기 기록 파일은 Logs\editor-crash.log",
+      qt_app.crash_log_path().endswith(os.path.join("Logs", "editor-crash.log")))
 
 
 # ---------------------------------------------------------------------------
