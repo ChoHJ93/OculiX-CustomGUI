@@ -7,6 +7,7 @@ Scripts/Runner/RunMacro.sikuli 가 그대로 실행한다.
 실행: python macro_editor.py
 """
 
+import copy
 import json
 import os
 import queue
@@ -44,6 +45,11 @@ sys.path.insert(0, os.path.join(PROJECT, "Scripts", "Common"))
 # find_macro_callers 가 감시 목록(handlers)의 참조를 돌려줄 때 노드 id 대신
 # 쓰는 자리 표시. 노드 id 는 "n1" 꼴이라 겹치지 않는다.
 _HANDLER_SLOT = u"감시목록[%d]"
+
+# 대화상자가 고칠 수 있는 최상위 항목. [취소] 하면 이 항목들만 되돌린다.
+# 노드 목록은 건드리지 않는다 - 통째로 갈아 끼우면 화면이 쥔 노드가 낡는다.
+_SETTINGS_KEYS = ("name", "settings", "params", "space")
+_WATCH_KEYS = ("handlers", "watch", "settings")
 
 
 def _crash_log(text):
@@ -285,7 +291,10 @@ class ConditionEditor(ttk.Frame):
         dialog.title(u"조건 편집")
         dialog.transient(self.winfo_toplevel())
         dialog.grab_set()
-        holder = {"cond": cond}
+        # 사본을 고친다. 원본을 그대로 넘기면 칸에 친 값이 바로 원본에 들어가서
+        # [취소] 를 눌러도 남는다.
+        holder = {"cond": copy.deepcopy(cond)}
+        self.app._quiet_edits += 1
 
         editor = ConditionEditor(
             dialog, self.app,
@@ -304,6 +313,7 @@ class ConditionEditor(ttk.Frame):
             # 실행하면 'unknown condition type: None' 으로 죽는다.
             # 종류를 바꾸면 새 dict 가 들어와서 멀쩡했던 탓에, 기본값
             # (이미지가 있으면) 그대로 추가할 때만 터졌다.
+            self.app.flush_property_edits()     # Enter 를 치지 않은 칸까지
             picked = dict(holder["cond"])
             cond.clear()
             cond.update(picked)
@@ -314,7 +324,10 @@ class ConditionEditor(ttk.Frame):
         bar.pack(fill="x", padx=10, pady=(0, 10))
         ttk.Button(bar, text=u"확인", command=confirm).pack(side="right", padx=3)
         ttk.Button(bar, text=u"취소", command=dialog.destroy).pack(side="right")
-        self.wait_window(dialog)
+        try:
+            self.wait_window(dialog)
+        finally:
+            self.app._quiet_edits -= 1
         return result["ok"]
 
 
@@ -339,6 +352,20 @@ class MacroEditorApp(object):
         # (아직 안 넣었나? 함수, 넣는 함수) 짝을 담는다. flush_property_edits 참조.
         self._prop_commits = []
         self._flushing_props = False
+        # 0 보다 크면 mark_dirty 가 아무 일도 하지 않는다. 대화상자(매크로 설정,
+        # 감시 설정, 조건 편집)가 값을 고치는 동안 올려 둔다. [취소] 하면 고친
+        # 것을 되돌리므로, 그 사이의 수정이 수정 표시나 실행 취소 기록에 남으면 안 된다.
+        self._quiet_edits = 0
+        # 속성 패널이 지금 보여 주는 것: (노드 dict, 그때의 수정 번호).
+        # 같은 노드를 다시 눌렀을 때 패널을 또 짓지 않는 데 쓴다 (on_node_selected).
+        self._edit_serial = 0
+        self._props_built = (None, -1)
+        # 버튼·메뉴·단축키에서 난 오류. 콘솔 없이 띄우면(pythonw, 실행 파일) Tk 가
+        # 찍는 traceback 이 어디에도 남지 않아 "눌렀는데 아무 일도 없다" 가 된다.
+        try:
+            root.report_callback_exception = self._on_callback_error
+        except Exception:
+            pass
 
         # 패널은 도킹 매니저가 만들 때 채워진다. 그 전에 참조될 수 있으니 비워 둔다.
         self.dock = None
@@ -1276,7 +1303,8 @@ class MacroEditorApp(object):
             return
 
         editing_this = self._is_self_reference(ref)
-        if editing_this and self.macro.dirty and not self._confirm_discard():
+        involved = editing_this or self._open_macro_among(callers)
+        if involved and self.macro.dirty and not self._confirm_discard():
             return
         self._flush_last_selected()   # 끝나면 디스크에서 다시 읽는다
 
@@ -1291,11 +1319,9 @@ class MacroEditorApp(object):
         self.refresh_library()
         self.refresh_project()
         if editing_this:
-            try:
-                self.macro = model.Macro.load(target)
-                self.apply_mode()
-            except Exception as exc:
-                self.log_line(u"정리 후 다시 열기 실패: %s" % exc, "err")
+            self._reload_macro(target, u"정리")
+        elif involved:
+            self._reload_macro(self.macro.path, u"정리")
         self.log_line(u"폴더로 정리: %s -> %s (참조 %d곳 갱신)"
                       % (ref, new_ref, updated), "ok")
 
@@ -1363,6 +1389,32 @@ class MacroEditorApp(object):
                     callers.append((other_ref, _HANDLER_SLOT % index, path))
         return callers
 
+    def _open_macro_inside(self, target, standalone):
+        """지금 열린 매크로가 이 대상(파일, 또는 폴더와 그 안의 하위 매크로)인가."""
+        if not self.macro.path:
+            return False
+        current = os.path.normcase(os.path.abspath(self.macro.path))
+        target = os.path.normcase(os.path.abspath(target))
+        if standalone:
+            return current == target
+        return current.startswith(target + os.sep)
+
+    def _open_macro_among(self, callers):
+        """지금 열린 매크로가 이 호출자들 가운데 있는가."""
+        if not self.macro.path:
+            return False
+        current = os.path.normcase(os.path.abspath(self.macro.path))
+        return any(os.path.normcase(os.path.abspath(p)) == current
+                   for _r, _n, p in callers)
+
+    def _reload_macro(self, path, what):
+        """참조를 디스크에서 고친 뒤 열린 매크로를 다시 읽는다."""
+        try:
+            self.macro = model.Macro.load(path)
+            self.apply_mode()
+        except Exception as exc:
+            self.log_line(u"%s 후 다시 열기 실패: %s" % (what, exc), "err")
+
     def rename_macro(self, ref):
         standalone = graph_model.is_standalone_ref(ref)
         old_source = self._macro_path(ref)
@@ -1374,6 +1426,7 @@ class MacroEditorApp(object):
             u"매크로 이름 변경",
             u"새 파일 이름" if standalone else u"새 폴더 이름",
             initialvalue=old_name, parent=self.root)
+        new_name = (new_name or u"").strip()
         if not new_name or new_name == old_name:
             return
         bad = set('\\/:*?"<>|')
@@ -1403,35 +1456,52 @@ class MacroEditorApp(object):
         if not messagebox.askyesno(u"매크로 이름 변경", message):
             return
 
-        editing_this = self._is_self_reference(ref)
-        if editing_this and self.macro.dirty and not self._confirm_discard():
+        # 참조는 디스크의 파일에 고친다. 지금 열린 매크로가 이름을 바꾸는 당사자
+        # (또는 그 폴더 안의 하위 매크로)이거나 그것을 부르는 쪽이면, 메모리의 옛
+        # 내용이 나중에 저장되면서 고친 참조를 덮어쓴다. 저장/버림을 먼저 정리하고
+        # 끝난 뒤 디스크에서 다시 읽는다.
+        holds = self._open_macro_inside(old_folder, standalone)
+        involved = holds or self._open_macro_among(callers)
+        if involved and self.macro.dirty and not self._confirm_discard():
             return
         self._flush_last_selected()   # 끝나면 디스크에서 다시 읽는다
+        current = self.macro.path
 
         try:
             os.rename(old_folder, new_folder)
         except OSError as exc:
-            messagebox.showerror(u"이름 변경 실패", str(exc))
+            messagebox.showerror(
+                u"이름 변경 실패",
+                u"%s\n\n그 폴더의 파일이 다른 프로그램에서 열려 있지 않은지 "
+                u"확인하세요." % exc)
             return
 
-        updated = self._rewrite_call_refs(callers, new_ref)
+        moved = None if standalone else (old_folder, new_folder)
+        updated = self._rewrite_call_refs(callers, new_ref, moved)
         self.refresh_library()
         self.refresh_project()
-        if editing_this:
-            reopened = new_folder if standalone \
-                else os.path.join(new_folder, "macro.json")
-            try:
-                self.macro = model.Macro.load(reopened)
-                self.apply_mode()
-            except Exception as exc:
-                self.log_line(u"이름 변경 후 다시 열기 실패: %s" % exc, "err")
+        if holds:
+            reopened = new_folder if standalone else os.path.join(
+                new_folder, os.path.relpath(current, old_folder))
+            self._reload_macro(reopened, u"이름 변경")
+        elif involved:
+            self._reload_macro(current, u"이름 변경")
         self.log_line(u"매크로 이름 변경: %s -> %s (참조 %d곳 갱신)"
                       % (ref, new_ref, updated), "ok")
 
-    def _rewrite_call_refs(self, callers, new_ref):
-        """호출 노드들의 macro 값을 새 이름으로 고친다."""
+    def _rewrite_call_refs(self, callers, new_ref, moved=None):
+        """호출 노드들의 macro 값을 새 이름으로 고친다.
+
+        `moved` 는 (옛 폴더, 새 폴더). 부르는 파일 자체가 함께 옮겨졌으면 (이름을
+        바꾼 매크로의 하위 매크로가 부모를 부르는 경우) 새 위치에서 고친다.
+        """
         by_path = {}
         for _ref, node_id, path in callers:
+            if moved:
+                old_root = os.path.normcase(os.path.abspath(moved[0]))
+                if os.path.normcase(os.path.abspath(path)).startswith(
+                        old_root + os.sep):
+                    path = os.path.join(moved[1], os.path.relpath(path, moved[0]))
             by_path.setdefault(path, []).append(node_id)
         updated = 0
         for path, node_ids in by_path.items():
@@ -1485,11 +1555,19 @@ class MacroEditorApp(object):
     def delete_macro(self, ref):
         standalone = graph_model.is_standalone_ref(ref)
         folder = self._macro_path(ref) if standalone else self._macro_folder(ref)
+        # 묻기 전에 먼저 가른다. 다 읽고 [예] 를 누른 뒤에 "안 됩니다" 가 나오면
+        # 헛수고다. 부모 폴더를 지우면 그 안의 하위 매크로도 사라지므로, 하위
+        # 매크로를 편집 중일 때 부모를 지우는 것도 막는다.
+        if self._open_macro_inside(folder, standalone):
+            messagebox.showinfo(u"매크로 삭제",
+                                u"지금 편집 중인 매크로(또는 그 하위 매크로)입니다. "
+                                u"다른 매크로를 연 뒤 삭제하세요.")
+            return
         callers = self.find_macro_callers(ref)
         if standalone:
             message = u"'%s' 파일을 삭제합니다.\n%s" % (ref, folder)
         else:
-            message = u"'%s' 폴더를 통째로 삭제합니다.\n%s" % (ref, folder)
+            message = u"'%s' 폴더를 통째로 삭제합니다 (이미지 포함).\n%s" % (ref, folder)
             # 부모를 지우면 그 안의 하위 매크로도 함께 사라진다. 폴더 하나로
             # 보여서 놓치기 쉬우므로 몇 개가 딸려 가는지 먼저 알린다.
             subs = graph_model.list_sub_macros(folder)
@@ -1499,12 +1577,8 @@ class MacroEditorApp(object):
         if callers:
             message += u"\n\n이 매크로를 호출하는 곳이 %d군데 있습니다. " \
                        u"삭제하면 그 호출이 실패합니다." % len(callers)
-        message += u"\n\n이 프로젝트는 버전 관리를 쓰지 않아 되돌릴 수 없습니다. 계속할까요?"
+        message += u"\n\n휴지통으로 가지 않으며 되돌릴 수 없습니다. 계속할까요?"
         if not messagebox.askyesno(u"매크로 삭제", message):
-            return
-        if self._is_self_reference(ref):
-            messagebox.showinfo(u"매크로 삭제",
-                                u"지금 편집 중인 매크로입니다. 다른 매크로를 연 뒤 삭제하세요.")
             return
         try:
             if standalone:
@@ -1803,7 +1877,7 @@ class MacroEditorApp(object):
         if callers:
             message += u"\n\n호출하는 곳이 %d군데 있습니다. " \
                        u"삭제하면 그 호출이 실패합니다." % len(callers)
-        message += u"\n\n이 프로젝트는 버전 관리를 쓰지 않아 되돌릴 수 없습니다. 계속할까요?"
+        message += u"\n\n휴지통으로 가지 않으며 되돌릴 수 없습니다. 계속할까요?"
         if not messagebox.askyesno(u"하위 매크로 삭제", message):
             return
         try:
@@ -1885,7 +1959,12 @@ class MacroEditorApp(object):
         self.log_line(u"이미지 지정: %s" % value, "ok")
 
     def find_image_users(self, path):
-        """이 이미지 파일을 참조하는 (매크로 경로, 단계 id) 목록."""
+        """이 이미지 파일을 참조하는 (매크로 경로, 단계 id) 목록.
+
+        한 노드가 이미지를 여럿 쓸 수 있다 (이미지 칸, 드래그의 시작/끝, 조건 안).
+        `schema.image_params` 가 훑는 자리를 모두 본다 - 이미지 칸만 보면 조건에서만
+        쓰는 이미지가 '아무도 안 쓰는 이미지' 로 보여 지워진다.
+        """
         # 노드는 이름으로 참조한다. `@폴더` 의 변종이라도 사용처는 같다
         target = os.path.normcase(os.path.abspath(
             graph_model.base_image_path(path)))
@@ -1904,27 +1983,27 @@ class MacroEditorApp(object):
                     handle.close()
             except Exception:
                 continue
+
+            def hit(name):
+                full = name if os.path.isabs(name) else os.path.join(folder, name)
+                return os.path.normcase(os.path.abspath(full)) == target
+
             steps = data.get("nodes") or []
             if not steps:
                 steps = [s for s in _flatten_tree(data.get("steps") or [])]
             for step in steps:
-                name = step.get("image")
-                if not name:
-                    continue
-                full = name if os.path.isabs(name) else os.path.join(folder, name)
-                if os.path.normcase(os.path.abspath(full)) == target:
+                if any(hit(name) for _label, name in schema.image_params(step)):
                     users.append((macro_path, step.get("id")))
             # 감시 조건의 이미지도 사용처다. 빠뜨리면 감시에만 쓰는 이미지가
             # '아무도 안 쓰는 이미지'로 보여 지워진다.
-            for name in schema.condition_images(data.get("watch")):
-                full = name if os.path.isabs(name) else os.path.join(folder, name)
-                if os.path.normcase(os.path.abspath(full)) == target:
-                    users.append((macro_path, u"감시 조건"))
+            if any(hit(name) for name in schema.condition_images(data.get("watch"))):
+                users.append((macro_path, u"감시 조건"))
         return users
 
     def rename_image_references(self, old_name, new_name, old_path):
         """이미지 이름이 바뀌었을 때 참조하는 단계들을 고친다."""
         folder = os.path.normcase(os.path.abspath(os.path.dirname(old_path)))
+        mapping = {old_name: new_name}
         changed = 0
         for _ref, _name, macro_path in graph_model.list_macros(
                 MACROS_DIR, include_subs=True):
@@ -1942,13 +2021,14 @@ class MacroEditorApp(object):
                     handle.close()
                 touched = False
                 for step in (data.get("nodes") or []) + _flatten_tree(data.get("steps") or []):
-                    if step.get("image") == old_name:
-                        step["image"] = new_name
+                    # 이미지 칸뿐 아니라 드래그의 시작/끝, 조건 안의 이미지도 고친다
+                    if old_name in [n for _label, n in schema.image_params(step)]:
+                        schema.rewrite_images(step, mapping)
                         touched = True
                         changed += 1
                 watch = data.get("watch")
                 if old_name in schema.condition_images(watch):
-                    schema.rewrite_condition_images(watch, {old_name: new_name})
+                    schema.rewrite_condition_images(watch, mapping)
                     touched = True
                     changed += 1
                 if touched:
@@ -2151,16 +2231,38 @@ class MacroEditorApp(object):
         except tk.TclError:
             pass
 
-    def on_node_selected(self, node_id):
-        """노드 캔버스가 선택을 알려줄 때."""
+    def on_node_selected(self, node_id, pressed=False):
+        """노드 캔버스가 선택을 알려줄 때.
+
+        `pressed` 는 마우스로 노드를 눌렀다는 뜻이다. 그때만 "이미 보여 주고
+        있으면 다시 짓지 않기" 를 한다. 코드가 직접 부를 때는 늘 다시 짓는다.
+        """
         if node_id is None or self.graph is None:
             self.current_step_obj = None
         else:
             self.current_step_obj = self.graph.node(node_id)
-        self.build_properties()
+        if pressed and self._properties_current():
+            # 이미 이 노드를 보여 주고 있고 그 뒤로 고친 것이 없다. 패널을 다시
+            # 지으면 위젯 수십 개를 부수고 만드느라 50ms 안팎이 든다 (2026-11-23
+            # 실측). 고른 노드를 끌려고 누를 때마다 그만큼 굼떴다.
+            self.flush_property_edits()
+        else:
+            self.build_properties()
         if self.current_step_obj is not None:
             self.status.set(u"선택: %s" % schema.summarize(self.current_step_obj))
         self._update_status_info()
+
+    def _properties_current(self):
+        """속성 패널이 지금 고른 노드를, 마지막 수정까지 반영해 보여 주고 있는가."""
+        step = self.current_step_obj
+        shown, serial = self._props_built
+        if step is None or shown is not step or serial != self._edit_serial:
+            return False
+        try:
+            return bool(self.prop_frame is not None
+                        and self.prop_frame.winfo_children())
+        except tk.TclError:
+            return False
 
     def focus_properties(self):
         self.build_properties()
@@ -2168,22 +2270,40 @@ class MacroEditorApp(object):
     def convert_to_graph(self):
         if self.macro.is_graph:
             messagebox.showinfo(u"변환", u"이미 그래프 형식입니다.")
-            return
+            return False
         if not messagebox.askyesno(
                 u"그래프로 변환",
                 u"트리 형식을 노드 그래프로 바꿉니다.\n"
                 u"중첩 구조가 실행 연결로 펼쳐지며 동작은 같습니다.\n\n"
-                u"변환 후 [다른 이름으로 저장]을 권합니다 (원본 보존)."):
-            return
-        converted = graph_model.from_tree(self.macro.data)
-        path = self.macro.path
-        self.macro = model.Macro(converted.data, path)
+                u"저장하기 전에는 실행 취소(Ctrl+Z)로 되돌릴 수 있습니다.\n"
+                u"원본을 남기려면 변환 후 [다른 이름으로 저장] 을 쓰세요."):
+            return False
+        self.flush_property_edits()
+        # 지금까지의 수정을 한 단계로 끊는다. 변환이 그 위에 한 단계로 쌓인다.
+        self._cancel_history_job()
+        self._sync_history_owner()
+        self.history.commit(self.macro.data)
+        before = self.macro.data
+        after = graph_model.from_tree(before).data
+        # from_tree 는 이름·설정·단계만 옮긴다. 그 밖의 최상위 항목(매개변수,
+        # 감시 설정 등)은 여기서 그대로 넘긴다.
+        for key, value in before.items():
+            if key != "steps" and key not in after:
+                after[key] = value
+        # 같은 dict 를 비우고 채운다. Macro 객체가 그대로여야 실행 취소 기록이
+        # 이어져서 변환도 되돌릴 수 있다.
+        before.clear()
+        before.update(after)
         self.macro.dirty = True
+        self.current_path = None
+        self.current_step_obj = None
         self.apply_mode()
         if self.mode == "graph":
             self.canvas_view.auto_layout()
+        self.mark_dirty()
         self.log_line(u"그래프로 변환: 노드 %d개" % self.macro.count(), "ok")
         self._update_title()
+        return True
 
     # ------------------------------------------------------------------ 트리
 
@@ -2476,6 +2596,7 @@ class MacroEditorApp(object):
             self._prop_commits = []
             return
         self._prop_commits = []
+        self._props_built = (None, -1)
         for child in children:
             child.destroy()
 
@@ -2557,6 +2678,7 @@ class MacroEditorApp(object):
         ttk.Separator(body, orient="horizontal").pack(fill="x", pady=8)
         for field in schema.COMMON_FIELDS:
             self.build_field(body, field, step)
+        self._props_built = (step, self._edit_serial)
 
     def field_visible(self, field):
         """좌표 기준은 해상도 대응을 쓰는 매크로에서만 뜻이 있다."""
@@ -3113,17 +3235,31 @@ class MacroEditorApp(object):
 
     @staticmethod
     def _text_to_value(ftype, text):
+        """칸에 적은 글자를 저장할 값으로. 형식이 틀리면 ValueError (이유를 담는다)."""
+        def number(part, kind=float):
+            try:
+                return kind(part)
+            except ValueError:
+                raise ValueError(u"숫자가 아닙니다: %s" % part)
+
+        def whole(part):
+            return int(number(part))
+
         if ftype == "int":
-            return int(text)
+            try:
+                return int(text)
+            except ValueError:
+                raise ValueError(u"정수가 아닙니다: %s" % text)
         if ftype == "float":
-            return float(text)
+            return number(text)
         if ftype in ("point", "screenpoint", "rgb", "region"):
             parts = [p.strip() for p in text.replace(",", " ").split()]
             expected = {"point": 2, "screenpoint": 2, "rgb": 3,
                         "region": 4}[ftype]
             if len(parts) != expected:
-                raise ValueError(u"숫자 %d개가 필요합니다" % expected)
-            return [int(float(p)) for p in parts]
+                raise ValueError(u"숫자 %d개가 필요합니다 (지금 %d개)"
+                                 % (expected, len(parts)))
+            return [whole(p) for p in parts]
         if ftype == "points":
             if not text.strip():
                 return []
@@ -3136,15 +3272,15 @@ class MacroEditorApp(object):
                 if len(parts) != 2:
                     raise ValueError(
                         u"경유지는 'x,y' 형식이고 세미콜론으로 구분합니다")
-                out.append([int(float(p)) for p in parts])
+                out.append([whole(p) for p in parts])
             return out
         if ftype == "tolerance":
             parts = [p.strip() for p in text.replace(",", " ").split()]
             if len(parts) == 1:
-                return int(float(parts[0]))
+                return whole(parts[0])
             if len(parts) == 3:
-                return [int(float(p)) for p in parts]
-            raise ValueError(u"숫자 1개 또는 3개")
+                return [whole(p) for p in parts]
+            raise ValueError(u"숫자 1개 또는 3개가 필요합니다")
         return text
 
     # ------------------------------------------------------------- 피커 연동
@@ -3467,11 +3603,21 @@ class MacroEditorApp(object):
                                           initialvalue=default_name, parent=self.root)
         if not filename:
             return
+        filename = filename.strip()
+        if not filename or set('\\/:*?"<>|') & set(filename):
+            messagebox.showerror(u"이미지 이름",
+                                 u"이름이 비었거나 쓸 수 없는 문자가 있습니다.")
+            return
         if not filename.lower().endswith(".png"):
             filename += ".png"
 
         # 하위 매크로의 이미지는 부모 폴더에 저장한다 - 가족이 공유한다
         dest = self._capture_destination(filename)
+        if os.path.exists(dest) and not messagebox.askyesno(
+                u"이미지 이름",
+                u"'%s' 이 이미 있습니다. 덮어쓸까요?\n\n"
+                u"이 이미지를 쓰는 다른 노드도 새 그림을 보게 됩니다." % filename):
+            return
 
         def pick_then_capture():
             """영역 선택과 실제 캡처를 **한 번의 숨김 안에서** 끝낸다.
@@ -3659,6 +3805,10 @@ class MacroEditorApp(object):
         self._update_status_info()
 
     def mark_dirty(self):
+        self._edit_serial += 1          # 대화상자가 고치는 중이어도 센다
+        if self._quiet_edits:
+            # 대화상자가 초안을 고치는 중이다. [확인] 때 한 번에 기록한다.
+            return
         self.macro.dirty = True
         self._update_title()
         self._schedule_history()
@@ -3938,6 +4088,11 @@ class MacroEditorApp(object):
         dialog.title(u"매크로 설정")
         dialog.transient(self.root)
         dialog.grab_set()
+        # 이 창이 고칠 수 있는 항목만 떠 둔다. [취소] 하면 이것으로 되돌린다.
+        # (매개변수 칸은 치는 대로 데이터에 들어간다.)
+        data = self.macro.data
+        kept = dict((key, copy.deepcopy(data[key])) for key in _SETTINGS_KEYS
+                    if key in data)
         settings = self.macro.data.setdefault("settings", {})
 
         _root, _editing_sub = self._family_state()
@@ -4010,35 +4165,109 @@ class MacroEditorApp(object):
         scale_box.grid(row=row, column=0, columnspan=2, sticky="we", pady=(10, 0))
         apply_scaling = self._build_scaling_editor(scale_box, dialog)
 
+        release = self._quiet_until_closed(dialog)
+
+        def close(changed):
+            """창을 닫는다. 조용한 편집을 끝내고, 바뀐 것이 있으면 한 번에 기록한다."""
+            release()
+            dialog.destroy()
+            if changed:
+                self.mark_dirty()
+                self.build_properties()     # 좌표 기준 칸과 매개변수 목록이 달라진다
+                self._sync_view_title()
+
+        def cancel():
+            for key in _SETTINGS_KEYS:
+                if key in kept:
+                    data[key] = copy.deepcopy(kept[key])
+                else:
+                    data.pop(key, None)
+            close(False)
+
         def apply_():
-            self.macro.data["name"] = name_var.get()
-            apply_scaling()
+            # 먼저 전부 읽고 확인한다. 중간에 틀린 값이 나와도 설정이 반쯤
+            # 바뀌지 않게.
+            self.dialog_flush(dialog)
+            values = {}
+            labels = dict((key, label) for key, label, _kind in fields)
             for key, _label, kind in fields:
                 text = vars_[key].get().strip()
                 if text == "":
-                    settings.pop(key, None)
-                else:
-                    try:
-                        settings[key] = self._text_to_value(kind, text)
-                    except ValueError as exc:
-                        messagebox.showerror(u"입력 오류", u"%s: %s" % (key, exc))
-                        return
-            text = region_var.get().strip()
-            if text == "":
-                settings.pop("searchRegion", None)
-            else:
+                    continue
                 try:
-                    settings["searchRegion"] = self._text_to_value("region", text)
+                    values[key] = self._text_to_value(kind, text)
                 except ValueError as exc:
-                    messagebox.showerror(u"입력 오류", str(exc))
+                    messagebox.showerror(u"입력 오류", u"%s: %s" % (labels[key], exc),
+                                         parent=dialog)
                     return
-            self.mark_dirty()
-            dialog.destroy()
+            text = region_var.get().strip()
+            if text:
+                try:
+                    values["searchRegion"] = self._text_to_value("region", text)
+                except ValueError as exc:
+                    messagebox.showerror(u"입력 오류", u"기본 검색 영역: %s" % exc,
+                                         parent=dialog)
+                    return
+            problems = graph_model.validate_params(data)
+            if problems:
+                messagebox.showerror(u"매개변수", u"\n".join(problems), parent=dialog)
+                return
 
+            data["name"] = name_var.get()
+            apply_scaling()
+            for key in [k for k, _label, _kind in fields] + ["searchRegion"]:
+                if key in values:
+                    settings[key] = values[key]
+                else:
+                    settings.pop(key, None)
+            if not data.get("params") and "params" not in kept:
+                data.pop("params", None)    # 창이 만든 빈 목록을 남기지 않는다
+            if not settings and "settings" not in kept:
+                data.pop("settings", None)
+            now = dict((key, data[key]) for key in _SETTINGS_KEYS if key in data)
+            close(now != kept)
+
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        dialog.bind("<Escape>", lambda _e: cancel())
         bar = ttk.Frame(dialog, padding=(12, 0, 12, 12))
         bar.pack(fill="x")
         ttk.Button(bar, text=u"확인", command=apply_).pack(side="right", padx=3)
-        ttk.Button(bar, text=u"취소", command=dialog.destroy).pack(side="right")
+        ttk.Button(bar, text=u"취소", command=cancel).pack(side="right")
+        dialog.apply_changes = apply_       # 테스트가 버튼 대신 부른다
+        dialog.cancel_changes = cancel
+        return dialog
+
+    def _quiet_until_closed(self, dialog):
+        """대화상자가 떠 있는 동안 mark_dirty 를 재운다. 끝내는 함수를 돌려준다.
+
+        창이 어떤 길로 닫히든 (버튼, X, 코드에서 destroy) 한 번만 풀린다.
+        풀리지 않으면 그 뒤의 모든 수정이 기록되지 않는다.
+        """
+        state = {"held": True}
+        self._quiet_edits += 1
+
+        def release(_event=None):
+            if _event is not None and _event.widget is not dialog:
+                return                  # 안쪽 위젯이 사라질 때도 이 이벤트가 온다
+            if state["held"]:
+                state["held"] = False
+                self._quiet_edits -= 1
+
+        dialog.bind("<Destroy>", release, add="+")
+        return release
+
+    @staticmethod
+    def dialog_flush(dialog):
+        """대화상자 안에서 포커스가 있는 칸의 값을 반영시킨다.
+
+        매개변수 칸은 칸을 벗어날 때 들어간다. 칸에 친 채로 [확인] 을 누르면
+        버튼이 포커스를 받기 전에 명령이 돌아서 마지막 값이 빠질 수 있다.
+        """
+        try:
+            dialog.focus_set()
+            dialog.update_idletasks()
+        except tk.TclError:
+            pass
 
     def edit_watch(self):
         """감시 설정 - 이 매크로가 거는 감시 목록과, 이 매크로 자신의 감시 조건.
@@ -4054,6 +4283,10 @@ class MacroEditorApp(object):
         dialog.title(u"감시 설정")
         dialog.transient(self.root)
         dialog.grab_set()
+        # 목록과 조건은 고치는 대로 데이터에 들어간다. [취소] 하면 이것으로 되돌린다.
+        kept = dict((key, copy.deepcopy(data[key])) for key in _WATCH_KEYS
+                    if key in data)
+        release = self._quiet_until_closed(dialog)
         _root, editing_sub = self._family_state()
 
         frame = ttk.Frame(dialog, padding=12)
@@ -4226,18 +4459,41 @@ class MacroEditorApp(object):
                         variable=enabled, command=toggle).pack(anchor="w")
         show_condition()
 
+        def finish(changed):
+            release()
+            dialog.destroy()
+            if changed:
+                self.mark_dirty()
+                self.status.set(u"감시 설정을 바꿨습니다 - 저장해야 반영됩니다")
+            else:
+                self.status.set(u"감시 설정")
+
         def close():
             self.flush_property_edits()
             if not commit_interval():
                 return
-            dialog.destroy()
-            self.status.set(u"감시 설정을 바꿨습니다 - 저장해야 반영됩니다"
-                            if self.macro.dirty else u"감시 설정")
+            if not data.get("settings") and "settings" not in kept:
+                data.pop("settings", None)  # 창이 만든 빈 설정을 남기지 않는다
+            now = dict((key, data[key]) for key in _WATCH_KEYS if key in data)
+            finish(now != kept)
 
-        dialog.protocol("WM_DELETE_WINDOW", close)
+        def cancel():
+            for key in _WATCH_KEYS:
+                if key in kept:
+                    data[key] = copy.deepcopy(kept[key])
+                else:
+                    data.pop(key, None)
+            finish(False)
+
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        dialog.bind("<Escape>", lambda _e: cancel())
         bar = ttk.Frame(dialog, padding=(12, 0, 12, 12))
         bar.pack(fill="x")
-        ttk.Button(bar, text=u"닫기", command=close).pack(side="right")
+        ttk.Button(bar, text=u"확인", command=close).pack(side="right", padx=3)
+        ttk.Button(bar, text=u"취소", command=cancel).pack(side="right")
+        dialog.apply_changes = close        # 테스트가 버튼 대신 부른다
+        dialog.cancel_changes = cancel
+        return dialog
 
     def _choose_from(self, parent, title, labels):
         """목록에서 하나를 고르게 한다. 고른 위치, 취소하면 None."""
@@ -4454,8 +4710,10 @@ class MacroEditorApp(object):
             messagebox.showinfo(u"먼저 저장", u"실행하려면 매크로를 저장해야 합니다.")
             if not self.save_macro():
                 return
-        elif self.macro.dirty:
-            self.save_macro()
+        elif self.macro.dirty and not self.save_macro():
+            # 저장이 안 됐는데 돌리면 디스크의 옛 내용이 실행된다
+            self.status.set(u"저장하지 못해 실행하지 않았습니다")
+            return
 
         if not self.validate_macro():
             if not messagebox.askyesno(u"문제 발견",
@@ -4580,9 +4838,13 @@ class MacroEditorApp(object):
         if code == 0:
             self.log_line(u"===== 정상 종료 (exit 0) =====", "ok")
             self.status.set(u"정상 종료")
+        elif cancelled:
+            # 중지는 프로세스를 끝내는 것이라 종료 코드가 실패와 같다. 실패가 아니다.
+            self.log_line(u"===== 중지했습니다 =====", "err")
+            self.status.set(u"중지했습니다")
         elif code == 1:
             self.log_line(u"===== 단계 실패로 중단 (exit 1) =====", "err")
-            self.status.set(u"실패로 중단")
+            self.status.set(u"실패로 중단 - 로그에서 실패한 노드를 확인하세요")
         else:
             self.log_line(u"===== 종료 코드 %s =====" % code, "err")
             self.status.set(u"오류 (exit %s)" % code)
@@ -4650,6 +4912,25 @@ class MacroEditorApp(object):
         except Exception as exc:
             self.log_line(u"로그 폴더를 열지 못했습니다: %s" % exc, "err")
             self.status.set(u"로그 폴더를 열지 못했습니다")
+
+    def _on_callback_error(self, kind, value, tb):
+        """처리되지 않은 오류를 파일과 로그 패널에 남긴다. 편집기는 계속 돈다."""
+        import datetime
+        import traceback
+        text = u"".join(traceback.format_exception(kind, value, tb))
+        where = _crash_log(
+            u"\n===== %s 처리되지 않은 오류 (편집기는 계속 돈다) =====\n%s"
+            % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), text))
+        try:
+            self.log_line(
+                u"편집기 내부 오류: %s: %s%s" % (
+                    getattr(kind, "__name__", kind), value,
+                    (u"\n자세한 기록: %s" % where) if where else u""), "err")
+            self.status.set(u"내부 오류가 났습니다 - 실행 로그를 확인하세요")
+        except Exception:
+            pass                    # 알리다가 또 죽으면 안 된다
+        if sys.stderr is not None:
+            traceback.print_exception(kind, value, tb)
 
     def log_line(self, text, tag=None):
         # 패널이 다시 지어질 때 내용을 잃지 않도록 버퍼에도 남긴다

@@ -200,6 +200,10 @@ Python 없이 도는 배포본(`Tools\Build\build-release.ps1`)을 만들 때만
 
 ## 테스트 결과
 
+2026-11-23 (`feature/tk-improvements`, 대화상자 취소·파일 조작 안전장치·보이는 노드만 그리기):
+`selftest` 159/159, `guitest` 801/801 (고른 노드를 다시 누를 때 속성 패널을 짓지 않는 사례 포함). `scaletest`, `graphtest` 는 **돌리지 않았다**.
+`guitest` 는 가려지지 않은 실제 `messagebox` 가 뜨면 끝나지 않으므로 제한시간을 걸고 돌린다.
+
 2026-11-10 (`feature/release-ux`, 예제·배포본 작업 뒤): `selftest` 159/159, `guitest` 728/728.
 추적 대상 파일만 새 폴더에 풀어 (`Macros\` 없음) 돌리면 `selftest` 159/159, `guitest` 716/716 +
 건너뜀 1 (노드 썸네일 그리기 — `Macros\RunHyperV` 이미지 필요). 같은 폴더에서

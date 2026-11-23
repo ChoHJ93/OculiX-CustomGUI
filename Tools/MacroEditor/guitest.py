@@ -1437,6 +1437,17 @@ if os.path.isfile(sample):
     check("이미지 선택 시 정보 표시",
           "120 x 60" in app.project.info.cget("text"),
           app.project.info.cget("text"))
+    check(u"이미지를 고르면 미리보기 칸이 나타난다",
+          app.project.preview_shown and app.project.preview_canvas.winfo_manager() == "pack"
+          and len(app.project.preview_canvas.find_all()) == 1)
+    app.project.select_path(os.path.dirname(sample))
+    app.project._on_select()
+    check(u"이미지가 아니면 미리보기 칸이 자리를 차지하지 않는다",
+          not app.project.preview_shown
+          and app.project.preview_canvas.winfo_manager() == ""
+          and u"폴더" in app.project.info.cget("text"), app.project.info.cget("text"))
+    app.project.select_path(sample)
+    app.project._on_select()
 
 
 section("이미지 참조 추적")
@@ -1942,6 +1953,9 @@ def _fake_capture(x, y, w, h, dest_png, on_line=None):
 pickers_module.pick_region = _fake_pick
 runner_module.capture_region = _fake_capture
 macro_editor.simpledialog.askstring = lambda *a, **k: u"captured.png"
+# 두 번째 캡처는 같은 이름이라 덮어쓸지 묻는다. 진짜 창이 뜨면 테스트가 멈춘다.
+_orig_cap_yes = macro_editor.messagebox.askyesno
+macro_editor.messagebox.askyesno = lambda *a, **k: True
 
 _var = tk.StringVar(value="")
 _committed = []
@@ -1979,6 +1993,7 @@ finally:
     pickers_module.pick_region = _orig_pick
     runner_module.capture_region = _orig_capture
     macro_editor.simpledialog.askstring = _orig_ask
+    macro_editor.messagebox.askyesno = _orig_cap_yes
     app.root = _saved_root
     _probe.destroy()
     shutil.rmtree(_cap_tmp, ignore_errors=True)
@@ -3276,7 +3291,7 @@ try:
                     and not isinstance(w, ttk_module.Combobox)]
         _buttons = [w for w in _walk_widgets(_dlg)
                     if isinstance(w, ttk_module.Button)]
-        _close = [b for b in _buttons if b.cget("text") == u"닫기"]
+        _close = [b for b in _buttons if b.cget("text") == u"확인"]
         if _entries and _close:
             _entries[0].delete(0, "end")
             _entries[0].insert(0, "2.5")
@@ -3284,10 +3299,10 @@ try:
             check(u"확인 간격이 설정에 들어간다",
                   app.macro.data["settings"].get("handlerInterval") == 2.5,
                   u"%r" % (app.macro.data["settings"].get("handlerInterval"),))
-            check(u"닫기를 누르면 대화상자가 닫힌다", not _dlg.winfo_exists())
+            check(u"확인을 누르면 대화상자가 닫힌다", not _dlg.winfo_exists())
         else:
-            check(u"간격 칸과 닫기 버튼이 있다", False,
-                  u"칸 %d, 닫기 %d" % (len(_entries), len(_close)))
+            check(u"간격 칸과 확인 버튼이 있다", False,
+                  u"칸 %d, 확인 %d" % (len(_entries), len(_close)))
             _dlg.destroy()
 
     # --- 하위 매크로에서는 간격을 고칠 수 없다 (부모 것을 따른다)
@@ -3710,8 +3725,10 @@ try:
     _buttons = _settings_buttons()
     _buttons[u"기준 창 등록"].invoke()
     _buttons[u"취소"].invoke()
-    check(u"취소하면 등록하지 않는다",
-          "scaling" not in app.macro.data["settings"])
+    check(u"취소하면 등록하지 않는다 (창이 만든 빈 설정도 남기지 않는다)",
+          "scaling" not in app.macro.data.get("settings", {})
+          and "settings" not in app.macro.data,
+          u"%r" % (app.macro.data.get("settings"),))
 
     _buttons = _settings_buttons()
     _buttons[u"기준 창 등록"].invoke()
@@ -4247,6 +4264,540 @@ check(u"exe 가 아니면 관리자 권한으로 다시 띄우지 않는다",
       macro_editor.paths.FROZEN is False
       and macro_editor._relaunch_elevated() is False)
 check(u"도움말에 예제 열기가 있다", u"예제 매크로 열기" in macro_editor.SHORTCUT_HELP)
+
+# ---------------------------------------------------------------------------
+section(u"대화상자의 취소는 정말 취소다")
+
+# 예전에는 매개변수와 감시 목록이 고치는 즉시 매크로에 들어가서 [취소] 가
+# 되돌리지 못했다. 조건 편집 창도 원본을 직접 고쳤다.
+import copy as _copy
+
+_dc_shown = []
+_dc_orig_error = macro_editor.messagebox.showerror
+macro_editor.messagebox.showerror = lambda title, text=u"", **k: _dc_shown.append(
+    (title, text))
+
+
+def _dc_open(opener):
+    before = list(app.root.winfo_children())
+    opener()
+    found = [w for w in app.root.winfo_children()
+             if w not in before and isinstance(w, tk.Toplevel)]
+    found[0].grab_release()
+    return found[0]
+
+
+def _dc_button(dialog, text):
+    for w in _walk_widgets(dialog):
+        if isinstance(w, ttk_module.Button) and text in w.cget("text"):
+            return w
+    return None
+
+
+try:
+    app.macro = model.Macro(graph_model.blank(u"취소 시험"))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+    _dc_before = _copy.deepcopy(app.macro.data)
+
+    _dlg = _dc_open(app.edit_settings)
+    check(u"대화상자가 떠 있는 동안은 수정으로 치지 않는다", app._quiet_edits == 1)
+    _dc_button(_dlg, u"매개변수 추가").invoke()
+    root.update_idletasks()
+    check(u"고치는 동안에는 값이 들어가 있다",
+          len(app.macro.data.get("params") or []) == 1 and not app.macro.dirty)
+    _dlg.cancel_changes()
+    check(u"매크로 설정: 취소하면 매개변수 추가도 되돌린다",
+          app.macro.data == _dc_before and not app.macro.dirty,
+          u"%r" % (app.macro.data.get("params"),))
+    check(u"취소 뒤에는 다시 수정을 기록한다",
+          app._quiet_edits == 0 and not _dlg.winfo_exists())
+
+    _dlg = _dc_open(app.edit_settings)
+    _dlg.apply_changes()
+    check(u"매크로 설정: 아무것도 안 바꾸고 확인하면 수정으로 치지 않는다",
+          app.macro.data == _dc_before and not app.macro.dirty
+          and app._quiet_edits == 0, u"%r" % (app.macro.data,))
+
+    _dlg = _dc_open(app.edit_settings)
+    _dc_entries = [w for w in _walk_widgets(_dlg)
+                   if isinstance(w, ttk_module.Entry)
+                   and not isinstance(w, ttk_module.Combobox)]
+    # 칸 순서: 이름, 모니터 번호, 기본 정확도, 기본 제한시간 ...
+    _dc_entries[0].delete(0, "end")
+    _dc_entries[0].insert(0, u"반쯤 바뀌면 안 됨")
+    _dc_entries[2].delete(0, "end")
+    _dc_entries[2].insert(0, "abc")
+    del _dc_shown[:]
+    _dlg.apply_changes()
+    check(u"매크로 설정: 틀린 값이 있으면 알리고 창을 열어 둔다",
+          _dlg.winfo_exists() and len(_dc_shown) == 1
+          and u"기본 정확도" in _dc_shown[0][1] and u"숫자가 아닙니다" in _dc_shown[0][1],
+          u"%r" % (_dc_shown,))
+    # 창이 떠 있는 동안에는 매개변수 편집기가 빈 목록을 만들어 둔다 (닫을 때 치운다)
+    check(u"그때 매크로는 반쯤 바뀌지 않는다",
+          dict((k, v) for k, v in app.macro.data.items()
+               if not (k == "params" and v == [])) == _dc_before)
+    _dc_entries[2].delete(0, "end")
+    _dc_entries[2].insert(0, "0.8")
+    _dlg.apply_changes()
+    check(u"매크로 설정: 고쳐서 확인하면 들어가고 수정으로 기록된다",
+          app.macro.data["name"] == u"반쯤 바뀌면 안 됨"
+          and app.macro.data["settings"]["defaultSimilarity"] == 0.8
+          and app.macro.dirty and not _dlg.winfo_exists() and app._quiet_edits == 0)
+
+    app.macro.data["params"] = [{"name": "a", "type": "int"},
+                                {"name": "a", "type": "int"}]
+    _dlg = _dc_open(app.edit_settings)
+    del _dc_shown[:]
+    _dlg.apply_changes()
+    check(u"매크로 설정: 이름이 겹친 매개변수는 확인을 막는다",
+          _dlg.winfo_exists() and len(_dc_shown) == 1 and _dc_shown[0][0] == u"매개변수",
+          u"%r" % (_dc_shown,))
+    _dlg.destroy()
+    check(u"창을 그냥 없애도 수정 기록이 다시 켜진다", app._quiet_edits == 0)
+    app.macro.data.pop("params", None)
+
+    app.macro.dirty = False
+    _dc_before = _copy.deepcopy(app.macro.data)
+    _dlg = _dc_open(app.edit_watch)
+    [w for w in _walk_widgets(_dlg)
+     if isinstance(w, ttk_module.Checkbutton)][0].invoke()
+    check(u"감시 설정: 켜는 동안에는 조건이 들어가 있다",
+          graph_model.is_watch_macro(app.macro.data) and not app.macro.dirty)
+    _dlg.cancel_changes()
+    check(u"감시 설정: 취소하면 되돌린다",
+          app.macro.data == _dc_before and not app.macro.dirty
+          and app._quiet_edits == 0)
+    _dlg = _dc_open(app.edit_watch)
+    [w for w in _walk_widgets(_dlg)
+     if isinstance(w, ttk_module.Checkbutton)][0].invoke()
+    _dlg.apply_changes()
+    check(u"감시 설정: 확인하면 들어가고 수정으로 기록된다",
+          graph_model.is_watch_macro(app.macro.data) and app.macro.dirty
+          and app._quiet_edits == 0 and not _dlg.winfo_exists())
+    app.macro.data.pop("watch", None)
+
+    app.macro.dirty = False
+    app._quiet_edits += 1
+    app.mark_dirty()
+    check(u"조용한 편집 중의 mark_dirty 는 아무 일도 하지 않는다", not app.macro.dirty)
+    app._quiet_edits -= 1
+    app.mark_dirty()
+    check(u"풀리면 다시 기록한다", app.macro.dirty)
+finally:
+    macro_editor.messagebox.showerror = _dc_orig_error
+    app._quiet_edits = 0
+
+
+section(u"틀린 값의 안내, 내부 오류 기록")
+
+for _kind, _text, _want in (("int", "1.5", u"정수가 아닙니다"),
+                            ("float", "abc", u"숫자가 아닙니다: abc"),
+                            ("point", "1,2,3", u"숫자 2개가 필요합니다"),
+                            ("region", "1 2 x 4", u"숫자가 아닙니다: x"),
+                            ("tolerance", "1 2", u"숫자 1개 또는 3개")):
+    try:
+        app._text_to_value(_kind, _text)
+        check(u"%s '%s' 는 거절" % (_kind, _text), False)
+    except ValueError as _exc:
+        check(u"%s '%s': 이유를 한국어로 알린다" % (_kind, _text),
+              _want in u"%s" % _exc, u"%s" % _exc)
+check(u"맞는 값은 그대로", app._text_to_value("region", "1, 2, 3, 4") == [1, 2, 3, 4]
+      and app._text_to_value("tolerance", "10,5,20") == [10, 5, 20]
+      and app._text_to_value("points", "1,2 ; 3,4") == [[1, 2], [3, 4]])
+
+_ce_written = []
+_ce_orig = macro_editor._crash_log
+macro_editor._crash_log = lambda text: _ce_written.append(text) or "X:\\crash.log"
+_ce_stderr = sys.stderr
+sys.stderr = None                      # pythonw 처럼
+try:
+    try:
+        raise KeyError("no-such-node")
+    except KeyError:
+        app._on_callback_error(*sys.exc_info())
+    check(u"버튼·메뉴에서 난 오류를 파일에 남긴다",
+          len(_ce_written) == 1 and u"KeyError" in _ce_written[0]
+          and u"처리되지 않은 오류" in _ce_written[0], u"%r" % (_ce_written,))
+    check(u"로그 패널에도 알린다 (콘솔 없이 떠도)",
+          any(u"편집기 내부 오류: KeyError" in t and u"crash.log" in t
+              for t, _tag in app._log_buffer[-3:]))
+    check(u"Tk 의 오류 처리에 걸려 있다",
+          app.root.report_callback_exception == app._on_callback_error)
+finally:
+    macro_editor._crash_log = _ce_orig
+    sys.stderr = _ce_stderr
+
+
+section(u"트리 -> 그래프 변환을 되돌린다")
+
+_cv_orig_ask = macro_editor.messagebox.askyesno
+macro_editor.messagebox.askyesno = lambda *a, **k: True
+try:
+    app.macro = model.Macro(model.Macro.blank(u"변환 시험"))
+    app.macro.data["steps"] = [
+        {"type": "repeat", "times": 2, "steps": [{"type": "log", "message": "a"}]},
+        {"type": "log", "message": "b"}]
+    app.macro.data["params"] = [{"name": "who", "type": "string"}]
+    app.current_path = None
+    app.apply_mode()
+    _cv_steps = _copy.deepcopy(app.macro.data["steps"])
+    _cv_macro = app.macro
+    check(u"변환하면 그래프가 된다", app.convert_to_graph() is True
+          and app.mode == "graph" and app.macro.is_graph
+          and len(app.graph.nodes) == 3)
+    check(u"매크로 객체는 그대로다 (실행 취소 기록이 이어진다)", app.macro is _cv_macro)
+    check(u"매개변수 같은 최상위 항목이 그대로 넘어간다",
+          app.macro.data.get("params") == [{"name": "who", "type": "string"}])
+    app._cancel_history_job()
+    app.history.commit(app.macro.data)
+    check(u"변환을 되돌리면 트리로 돌아온다",
+          app.undo() and app.mode == "tree"
+          and app.macro.data.get("steps") == _cv_steps
+          and "nodes" not in app.macro.data, u"%s" % app.mode)
+    check(u"다시 실행하면 그래프로", app.redo() and app.mode == "graph"
+          and len(app.graph.nodes) == 3)
+finally:
+    macro_editor.messagebox.askyesno = _cv_orig_ask
+
+
+section(u"이미지 참조: 조건과 드래그 안의 이미지까지")
+
+_ir_tmp = tempfile.mkdtemp(prefix="imgrefs_")
+_ir_macros = os.path.join(_ir_tmp, "Macros")
+_ir_saved_dir = macro_editor.MACROS_DIR
+macro_editor.MACROS_DIR = _ir_macros
+try:
+    _ir_json = _blank_macro(os.path.join(_ir_macros, "Img"), u"이미지")
+    _ir_data = graph_model.blank(u"이미지")
+    _ir_data["nodes"] = [
+        {"type": "click", "image": "t.png", "id": "c1", "ui": {"x": 0, "y": 0}},
+        {"type": "drag", "id": "d1", "ui": {"x": 0, "y": 100},
+         "from": {"image": "t.png"}, "to": {"point": [1, 2]}},
+        {"type": "if", "id": "i1", "ui": {"x": 0, "y": 200},
+         "condition": {"type": "all", "conditions": [
+             {"type": "imageExists", "image": "t.png"}]}},
+        {"type": "click", "image": "other.png", "id": "c2", "ui": {"x": 0, "y": 300}}]
+    with io.open(_ir_json, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(_ir_data, ensure_ascii=False, indent=2))
+    _ir_png = os.path.join(_ir_macros, "Img", "t.png")
+    shutil.copyfile(os.path.join(MACROS_TEST, "Example", "never_matches.png"), _ir_png)
+    _open_macro(_ir_json)
+    _ir_users = app.find_image_users(_ir_png)
+    check(u"사용처: 이미지 칸, 드래그의 시작점, 조건 안",
+          sorted(n for _p, n in _ir_users) == ["c1", "d1", "i1"], u"%r" % (_ir_users,))
+    _ir_changed = app.rename_image_references("t.png", "goal.png", _ir_png)
+    with io.open(_ir_json, encoding="utf-8") as fh:
+        _ir_after = dict((n["id"], n) for n in json.loads(fh.read())["nodes"])
+    check(u"이름을 바꾸면 세 곳 모두 고친다, 다른 이미지는 그대로",
+          _ir_changed == 3 and _ir_after["c1"]["image"] == "goal.png"
+          and _ir_after["d1"]["from"]["image"] == "goal.png"
+          and _ir_after["i1"]["condition"]["conditions"][0]["image"] == "goal.png"
+          and _ir_after["c2"]["image"] == "other.png", u"%r" % (_ir_changed,))
+finally:
+    macro_editor.MACROS_DIR = _ir_saved_dir
+    shutil.rmtree(_ir_tmp, ignore_errors=True)
+
+
+section(u"이름 변경·삭제: 열린 매크로를 망가뜨리지 않는다")
+
+_rn_tmp = tempfile.mkdtemp(prefix="rename_")
+_rn_macros = os.path.join(_rn_tmp, "Macros")
+_rn_saved_dir = macro_editor.MACROS_DIR
+macro_editor.MACROS_DIR = _rn_macros
+_rn_asked = []
+_rn_orig = (macro_editor.simpledialog.askstring, macro_editor.messagebox.askyesno,
+            macro_editor.messagebox.showinfo, app._confirm_discard)
+_rn_answer = {"name": u"Callee2"}
+macro_editor.simpledialog.askstring = lambda *a, **k: _rn_answer["name"]
+macro_editor.messagebox.askyesno = lambda title, text=u"", **k: (
+    _rn_asked.append(("yes_no", title, text)) or True)
+macro_editor.messagebox.showinfo = lambda title, text=u"", **k: _rn_asked.append(
+    ("info", title, text))
+
+
+def _rn_discard():
+    _rn_asked.append(("save?",))
+    app.macro.save()
+    return True
+
+
+def _rn_caller(folder, name, target):
+    data = graph_model.blank(name)
+    data["nodes"] = [{"type": "log", "message": "x", "id": "n1", "ui": {"x": 0, "y": 0}},
+                     {"type": "call", "macro": target, "id": "n9",
+                      "ui": {"x": 0, "y": 200}}]
+    data["entry"] = "n1"
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, "macro.json")
+    with io.open(out, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(data, ensure_ascii=False, indent=2))
+    return out
+
+
+def _rn_target(json_path):
+    with io.open(json_path, encoding="utf-8") as fh:
+        return [n["macro"] for n in json.loads(fh.read())["nodes"]
+                if n["type"] == "call"]
+
+
+app._confirm_discard = _rn_discard
+try:
+    _blank_macro(os.path.join(_rn_macros, "Callee"), u"불리는 쪽")
+    _rn_a = _rn_caller(os.path.join(_rn_macros, "CallerA"), u"부르는 쪽", "Callee")
+    _open_macro(_rn_a)
+    app.graph.node("n1")["message"] = u"저장 안 한 수정"
+    app.macro.dirty = True
+    del _rn_asked[:]
+    app.rename_macro("Callee")
+    check(u"열린 매크로가 부르는 쪽이면 먼저 저장할지 묻는다",
+          ("save?",) in _rn_asked, u"%r" % ([a[0] for a in _rn_asked],))
+    check(u"폴더 이름이 바뀐다",
+          os.path.isfile(os.path.join(_rn_macros, "Callee2", "macro.json")))
+    with io.open(_rn_a, encoding="utf-8") as fh:
+        _rn_saved = json.loads(fh.read())
+    check(u"저장한 수정과 고친 참조가 둘 다 남는다",
+          _rn_target(_rn_a) == ["Callee2"]
+          and _rn_saved["nodes"][0]["message"] == u"저장 안 한 수정")
+    check(u"열린 매크로도 새 참조로 다시 읽는다",
+          app.graph.node("n9")["macro"] == "Callee2" and not app.macro.dirty)
+
+    _rn_parent = _rn_caller(os.path.join(_rn_macros, "Clan"), u"부모", "./Kid")
+    _rn_kid = _rn_caller(os.path.join(_rn_macros, "Clan", "Kid"), u"아이", "Clan")
+    _open_macro(_rn_kid)
+    _rn_answer["name"] = u"Clan2"
+    app.rename_macro("Clan")
+    _rn_kid2 = os.path.join(_rn_macros, "Clan2", "Kid", "macro.json")
+    check(u"하위 매크로를 편집하는 중에 부모 이름을 바꾸면 새 자리에서 다시 연다",
+          os.path.normcase(app.macro.path) == os.path.normcase(_rn_kid2),
+          u"%s" % app.macro.path)
+    check(u"함께 옮겨진 하위 매크로 안의 참조도 고친다",
+          _rn_target(_rn_kid2) == ["Clan2"]
+          and app.graph.node("n9")["macro"] == "Clan2", u"%r" % (_rn_target(_rn_kid2),))
+
+    del _rn_asked[:]
+    app.delete_macro("Clan2")
+    check(u"편집 중인 하위 매크로의 부모는 지우지 않고, 묻기 전에 알린다",
+          [a[0] for a in _rn_asked] == ["info"]
+          and os.path.isfile(os.path.join(_rn_macros, "Clan2", "macro.json")),
+          u"%r" % ([a[0] for a in _rn_asked],))
+    _open_macro(_rn_a)
+    del _rn_asked[:]
+    app.delete_macro("Clan2")
+    check(u"다른 매크로를 연 뒤에는 무엇이 딸려 가는지 알리고 지운다",
+          _rn_asked and u"하위 매크로 1개" in _rn_asked[0][2]
+          and u"되돌릴 수 없습니다" in _rn_asked[0][2]
+          and not os.path.exists(os.path.join(_rn_macros, "Clan2")),
+          u"%r" % (_rn_asked,))
+finally:
+    (macro_editor.simpledialog.askstring, macro_editor.messagebox.askyesno,
+     macro_editor.messagebox.showinfo, app._confirm_discard) = _rn_orig
+    macro_editor.MACROS_DIR = _rn_saved_dir
+    shutil.rmtree(_rn_tmp, ignore_errors=True)
+    app.macro = model.Macro(graph_model.blank(u"새 매크로"))
+    app.current_path = None
+    app.apply_mode()
+
+
+section(u"캡처 이름, 실행 전 저장, 중지 알림")
+
+_cx_tmp = tempfile.mkdtemp(prefix="capture2_")
+_cx_orig = (macro_editor.simpledialog.askstring, macro_editor.messagebox.askyesno,
+            macro_editor.messagebox.showerror, pickers_module.pick_region,
+            runner_module.run_macro, app.save_macro, app.validate_macro,
+            notify.notify)
+_cx_seen = []
+_cx_answer = {"name": u"exists.png", "yes": False}
+macro_editor.simpledialog.askstring = lambda *a, **k: _cx_answer["name"]
+macro_editor.messagebox.askyesno = lambda title, text=u"", **k: (
+    _cx_seen.append(("yes_no", title)) or _cx_answer["yes"])
+macro_editor.messagebox.showerror = lambda title, text=u"", **k: _cx_seen.append(
+    ("error", title))
+pickers_module.pick_region = lambda _p: _cx_seen.append(("pick",)) or None
+notify.notify = lambda *a, **k: True
+try:
+    app.macro = model.Macro(graph_model.blank(u"캡처 이름"))
+    app.macro.save(os.path.join(_cx_tmp, "Cap", "macro.json"))
+    app.apply_mode()
+    io.open(os.path.join(_cx_tmp, "Cap", "exists.png"), "wb").close()
+    _cx_var = tk.StringVar(value="")
+    app._capture_image(None, "image", _cx_var, lambda: None)
+    check(u"같은 이름의 이미지가 있으면 덮어쓸지 묻고, 거절하면 찍지 않는다",
+          _cx_seen == [("yes_no", u"이미지 이름")], u"%r" % (_cx_seen,))
+    del _cx_seen[:]
+    _cx_answer["name"] = u"bad:name"
+    app._capture_image(None, "image", _cx_var, lambda: None)
+    check(u"쓸 수 없는 이름은 거절한다", _cx_seen == [("error", u"이미지 이름")],
+          u"%r" % (_cx_seen,))
+
+    _cx_runs = []
+    runner_module.run_macro = lambda *a, **k: _cx_runs.append(1)
+    app.env_results = []
+    app.job = None
+    app.validate_macro = lambda: True
+    app.save_macro = lambda: False
+    app.macro.dirty = True
+    app.run_macro()
+    check(u"저장하지 못하면 옛 파일을 실행하지 않는다",
+          _cx_runs == [] and u"저장하지 못해" in app.status.get(), app.status.get())
+
+    class _CxJob(object):
+        cancelled = True
+
+        def is_running(self):
+            return False
+
+    app.job = _CxJob()
+    app._on_run_done(1)
+    check(u"중지한 실행은 실패가 아니라 중지로 알린다",
+          app.status.get() == u"중지했습니다"
+          and any(u"중지했습니다" in t for t, _tag in app._log_buffer[-4:]),
+          app.status.get())
+    app.job = None
+    app._on_run_done(1)
+    check(u"실패는 로그를 보라고 알린다", u"실패로 중단" in app.status.get()
+          and u"로그" in app.status.get())
+finally:
+    (macro_editor.simpledialog.askstring, macro_editor.messagebox.askyesno,
+     macro_editor.messagebox.showerror, pickers_module.pick_region,
+     runner_module.run_macro, app.save_macro, app.validate_macro,
+     notify.notify) = _cx_orig
+    app.job = None
+    shutil.rmtree(_cx_tmp, ignore_errors=True)
+    app.macro = model.Macro(graph_model.blank(u"새 매크로"))
+    app.current_path = None
+    app.apply_mode()
+
+
+# ---------------------------------------------------------------------------
+section(u"보이는 노드만 그린다")
+
+# 화면을 옮기거나 노드를 끌 때마다 캔버스 전체를 다시 그린다. 보이지 않는 노드까지
+# 그리면 노드 수에 비례해 느려져서 큰 그래프에서 커서를 못 따라온다.
+app.macro = model.Macro(graph_model.blank(u"보이는 것만"))
+app.current_path = None
+app.apply_mode()
+_vc = app.canvas_view
+_vc.zoom = 1.0
+_vc.origin[0], _vc.origin[1] = 0, 0
+_vc_near = _vc.add_node("log", 40, 40)
+_vc_far = _vc.add_node("log", 5000, 40)
+_vc_far2 = _vc.add_node("log", -5000, 40)
+_vc.graph.connect(_vc_far2["id"], "next", _vc_far["id"])     # 화면을 가로지르는 선
+_vc_orig_view = _vc._viewport
+
+
+def _vc_items(node):
+    return _vc.canvas.find_withtag("node:%s" % node["id"])
+
+
+try:
+    _vc._viewport = lambda: None
+    _vc.redraw()
+    check(u"화면 크기를 모르면 전부 그린다",
+          _vc.drawn_nodes == 3 and _vc_items(_vc_far) and _vc_items(_vc_near))
+    _vc._viewport = lambda: (800, 600)
+    _vc.redraw()
+    check(u"보이는 노드만 그린다",
+          _vc.drawn_nodes == 1 and _vc_items(_vc_near) and not _vc_items(_vc_far),
+          u"%d개" % _vc.drawn_nodes)
+    check(u"양 끝이 화면 밖이어도 화면을 지나는 선은 그린다",
+          len(_vc.canvas.find_withtag("wire")) == 1)
+    _vc_far3 = _vc.add_node("log", 5600, 40)
+    _vc.graph.connect(_vc_far["id"], "next", _vc_far3["id"])    # 둘 다 오른쪽 밖
+    _vc.redraw()
+    check(u"화면 밖에서 끝나는 선은 그리지 않는다",
+          len(_vc.canvas.find_withtag("wire")) == 1,
+          u"%d개" % len(_vc.canvas.find_withtag("wire")))
+    _vc.center_on_node(_vc_far["id"])
+    check(u"보는 위치를 옮기면 그쪽 노드가 그려진다",
+          _vc_items(_vc_far) and not _vc_items(_vc_near))
+    check(u"범위 선택은 그려지지 않은 노드도 계산한다 (좌표로 판정)",
+          _vc_near["id"] in _vc.nodes_in_rect((-99999, -99999, 99999, 99999)))
+    _vc.origin[0], _vc.origin[1] = 0, 0
+    _vc.graph.move_node(_vc_near["id"], -238, 40)       # 오른쪽 끝 2px 만 걸친다
+    _vc.redraw()
+    check(u"가장자리에 걸친 노드는 그린다", bool(_vc_items(_vc_near)))
+finally:
+    _vc._viewport = _vc_orig_view
+    app.macro = model.Macro(graph_model.blank(u"새 매크로"))
+    app.current_path = None
+    app.apply_mode()
+
+
+# ---------------------------------------------------------------------------
+section(u"고른 노드를 다시 눌러도 속성 패널을 또 짓지 않는다")
+
+# 패널을 짓는 데는 위젯 수십 개를 부수고 만드는 시간이 든다. 고른 노드를 끌려고
+# 누를 때마다 그러면 끌기 시작이 굼뜨다. 다만 보여 주는 값이 낡으면 안 된다.
+app.macro = model.Macro(graph_model.blank(u"다시 누르기"))
+app.current_path = None
+app.apply_mode()
+_rp = app.canvas_view
+_rp.zoom = 1.0
+_rp.origin[0], _rp.origin[1] = 0, 0
+_rp_a = _rp.add_node("wait", 40, 40)
+_rp_b = _rp.add_node("log", 400, 40)
+_rp_builds = []
+_rp_orig_build = app.build_properties
+
+
+def _rp_counting():
+    _rp_builds.append(1)
+    return _rp_orig_build()
+
+
+def _rp_press(node):
+    x0, y0, x1, _y1 = _rp.node_rect(node)
+    before = len(_rp_builds)
+    # 캔버스 아이템으로 맞히는 부분은 건너뛰고 "노드를 눌렀다" 부터 태운다
+    _rp._press_on_node(FakeEvent((x0 + x1) / 2, y0 + 8), node["id"],
+                       node_canvas.SELECT_REPLACE)
+    _rp._on_release(FakeEvent((x0 + x1) / 2, y0 + 8))
+    return len(_rp_builds) - before
+
+
+app.build_properties = _rp_counting
+try:
+    _rp_first = _rp_press(_rp_a)
+    check(u"노드를 누르면 그 노드가 선택된다", _rp.selected_node == _rp_a["id"])
+    check(u"처음 누르면 속성 패널을 짓는다",
+          _rp_first >= 1 and _field_entry(app.prop_frame, u"초") is not None)
+    check(u"같은 노드를 다시 누르면 짓지 않는다", _rp_press(_rp_a) == 0)
+    _rp_entry = _field_entry(app.prop_frame, u"초")
+    _rp_entry.delete(0, "end")
+    _rp_entry.insert(0, "4")
+    _rp_again = _rp_press(_rp_a)
+    check(u"다시 누를 때도 치던 값은 들어간다", _rp_a.get("seconds") == 4.0,
+          u"%r" % (_rp_a,))
+    check(u"그때 입력칸은 그대로 살아 있다",
+          _rp_again == 0 and _rp_entry.winfo_exists())
+    check(u"값을 고친 뒤에 누르면 다시 짓는다", _rp_press(_rp_a) >= 1)
+    check(u"다른 노드를 누르면 짓는다",
+          _rp_press(_rp_b) >= 1 and _field_entry(app.prop_frame, u"초") is None)
+    check(u"돌아와 누르면 다시 짓는다",
+          _rp_press(_rp_a) >= 1 and _field_entry(app.prop_frame, u"초") is not None)
+    _rp_a["seconds"] = 9
+    app.mark_dirty()                      # 패널 밖에서 고친 경우 (메뉴, 붙여넣기 등)
+    check(u"패널 밖에서 고쳤으면 눌렀을 때 새 값을 보여 준다",
+          _rp_press(_rp_a) >= 1
+          and _field_entry(app.prop_frame, u"초").get() in ("9", "9.0"),
+          _field_entry(app.prop_frame, u"초").get())
+    _rp_press(_rp_a)
+    _rp_before = len(_rp_builds)
+    app.on_node_selected(_rp_a["id"])
+    check(u"코드가 직접 알리면 늘 다시 짓는다", len(_rp_builds) == _rp_before + 1)
+    app.undo()
+    check(u"실행 취소 뒤에는 낡은 패널이 남지 않는다",
+          not app._properties_current())
+finally:
+    app.build_properties = _rp_orig_build
+    app.macro = model.Macro(graph_model.blank(u"새 매크로"))
+    app.current_path = None
+    app.apply_mode()
+
 
 
 print("")

@@ -99,6 +99,10 @@ SELECT_ADD = "add"
 SELECT_REMOVE = "remove"
 
 
+# 보이는 영역 밖으로 이만큼(px)까지는 그린다. 노드 테두리와 선 굵기가 잘리지 않게.
+VIEW_MARGIN = 40
+
+
 def node_color(ntype):
     spec = schema.STEP_TYPES.get(ntype) or {}
     return GROUP_COLORS.get(spec.get("group"), DEFAULT_COLOR)
@@ -133,6 +137,7 @@ class NodeCanvas(ttk.Frame):
         self._panning = False
         self._pan_from = None
         self._thumb_refs = []
+        self.drawn_nodes = 0            # 마지막 redraw 에서 실제로 그린 노드 수
         self._font_cache = {}
         # 검사에서 문제가 나온 노드 {id: "err" | "warn"}. 편집기가 채운다.
         self.problems = {}
@@ -213,7 +218,7 @@ class NodeCanvas(ttk.Frame):
         if notify:
             self._notify_active()
 
-    def _notify_active(self, force=False):
+    def _notify_active(self, force=False, pressed=False):
         """활성 노드가 바뀌었을 때만 속성 패널에 알린다.
 
         범위 선택 중에는 `set_selection(notify=False)` 로 조용히 바꾸므로,
@@ -221,7 +226,10 @@ class NodeCanvas(ttk.Frame):
         """
         if force or self._selected_node != self._notified_node:
             self._notified_node = self._selected_node
-            self.app.on_node_selected(self._selected_node)
+            if pressed:
+                self.app.on_node_selected(self._selected_node, pressed=True)
+            else:
+                self.app.on_node_selected(self._selected_node)
 
     # ------------------------------------------------------------ 노드 치수
 
@@ -374,14 +382,40 @@ class NodeCanvas(ttk.Frame):
                           text=u"그래프 매크로가 아닙니다.")
             return
         self._draw_grid()
+        # 보이는 것만 그린다. 화면을 옮기거나 노드를 끌 때마다 전체를 다시 그리는데,
+        # 보이지 않는 노드까지 그리면 노드 수에 비례해 느려진다 (2026-11-23 실측:
+        # 노드 40개 21ms, 200개 90ms). 캔버스 크기가 바뀌면 <Configure> 가 다시 그린다.
+        view = self._viewport()
+        self.drawn_nodes = 0
         for link in self.graph.links:
-            self._draw_wire(link)
+            self._draw_wire(link, view=view)
         for node in self.graph.nodes:
+            if view is not None and not self._in_view(self.node_rect(node), view):
+                continue
             self._draw_node(node)
+            self.drawn_nodes += 1
         if not self.graph.nodes:
             c.create_text(30, 30, anchor="nw", fill=SUBTEXT, font=theme.FONT,
                           text=u"빈 곳을 우클릭해서 노드를 추가하거나,\n"
                                u"왼쪽 라이브러리에서 매크로를 끌어다 놓으세요.")
+
+    def _viewport(self):
+        """보이는 영역의 크기 (가로, 세로). 아직 화면에 놓이지 않았으면 None.
+
+        None 이면 전부 그린다 - 크기를 모르는데 걸러내면 아무것도 안 그려진다.
+        """
+        width = self.canvas.winfo_width()
+        height = self.canvas.winfo_height()
+        if width <= 1 or height <= 1:
+            return None
+        return width, height
+
+    @staticmethod
+    def _in_view(rect, view):
+        """화면 사각형 (x0, y0, x1, y1) 이 보이는 영역(여유 포함)에 걸치는가."""
+        x0, y0, x1, y1 = rect
+        return (x1 >= -VIEW_MARGIN and y1 >= -VIEW_MARGIN
+                and x0 <= view[0] + VIEW_MARGIN and y0 <= view[1] + VIEW_MARGIN)
 
     def _draw_grid(self):
         c = self.canvas
@@ -594,7 +628,7 @@ class NodeCanvas(ttk.Frame):
 
         return top + row_h * self.zoom + THUMB_PAD * self.zoom
 
-    def _draw_wire(self, link, temp_to=None):
+    def _draw_wire(self, link, temp_to=None, view=None):
         src = self.graph.node(link.get("from"))
         if src is None:
             return
@@ -612,6 +646,12 @@ class NodeCanvas(ttk.Frame):
         colour = WIRE_SEL if selected else WIRE
         stretch = max(40.0, abs(x2 - x1) * 0.5) * self.zoom
         points = [x1, y1, x1 + stretch, y1, x2 - stretch, y2, x2, y2]
+        # 곡선은 네 점이 만드는 사각형 밖으로 나가지 않는다. 양 끝 노드가 화면
+        # 밖이어도 선이 화면을 지나갈 수 있으므로 노드가 아니라 선의 범위로 가른다.
+        if view is not None and not self._in_view(
+                (min(points[0::2]), min(points[1::2]),
+                 max(points[0::2]), max(points[1::2])), view):
+            return
         tag = "wire:%s:%s" % (link.get("from"), link.get("pin"))
         self.canvas.create_line(*points, smooth=True, splinesteps=24,
                                 width=max(2, int(2.5 * self.zoom)),
@@ -805,7 +845,9 @@ class NodeCanvas(ttk.Frame):
         self._press_node = node_id
         self._begin_move(event, node_id)
         self.redraw()
-        self._notify_active(force=True)   # 노드를 누르면 늘 속성 패널을 갱신한다
+        # 노드를 누르면 늘 속성 패널에 알린다. 이미 그 노드를 보여 주고 있고
+        # 고친 것이 없으면 편집기가 다시 짓지 않는다 (끌기 시작이 굼뜨지 않게).
+        self._notify_active(force=True, pressed=True)
 
     def _begin_move(self, event, node_id):
         """선택한 노드 전부의 시작 좌표를 적어 둔다.

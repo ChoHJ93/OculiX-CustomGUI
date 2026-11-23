@@ -56,14 +56,17 @@ class ProjectPanel(ttk.Frame):
         # 미리보기
         preview = ttk.Frame(self, style="Panel.TFrame")
         preview.pack(fill="x")
-        ttk.Label(preview, text=u"미리보기", style="Header.TLabel").pack(fill="x")
+        # 미리보기 칸은 이미지를 골랐을 때만 자리를 차지한다. 늘 두면 좁은
+        # 패널에서 폴더 트리가 몇 줄밖에 안 보인다.
+        self._preview_header = ttk.Label(preview, text=u"미리보기",
+                                         style="Header.TLabel")
         self.preview_canvas = tk.Canvas(preview, height=140)
         theme.style_canvas(self.preview_canvas, theme.BG_DARKEST)
-        self.preview_canvas.pack(fill="x", padx=6, pady=(4, 2))
         self.info = ttk.Label(preview, text=u"", style="Dim.TLabel",
                               anchor="w", padding=(8, 2, 8, 6))
         self.info.pack(fill="x")
         self._preview_ref = None
+        self.preview_shown = False
 
         buttons = ttk.Frame(self)
         buttons.pack(fill="x", pady=(4, 0))
@@ -192,10 +195,25 @@ class ProjectPanel(ttk.Frame):
 
     # -------------------------------------------------------------- 미리보기
 
+    def _show_preview(self, shown):
+        """미리보기 칸을 보이거나 감춘다. 정보 줄은 늘 남는다."""
+        if shown == self.preview_shown:
+            return
+        self.preview_shown = shown
+        if shown:
+            self._preview_header.pack(fill="x", before=self.info)
+            self.preview_canvas.pack(fill="x", padx=6, pady=(4, 2), before=self.info)
+            self.preview_canvas.update_idletasks()      # 폭이 정해져야 가운데에 놓는다
+        else:
+            self.preview_canvas.pack_forget()
+            self._preview_header.pack_forget()
+
     def _on_select(self, _event=None):
         path = self.selected_path()
         self.preview_canvas.delete("all")
         self._preview_ref = None
+        if not (path and os.path.isfile(path) and path.lower().endswith(IMAGE_EXT)):
+            self._show_preview(False)
         if not path:
             self.info.config(text=u"")
             return
@@ -223,7 +241,10 @@ class ProjectPanel(ttk.Frame):
             self.info.config(text=u"미리보기 실패: %s" % os.path.basename(path))
             return
         self._preview_ref = thumb
-        width = self.preview_canvas.winfo_width() or 240
+        self._show_preview(True)
+        width = self.preview_canvas.winfo_width()
+        if width <= 1:
+            width = 240                 # 아직 화면에 놓이지 않았다
         self.preview_canvas.create_image(width / 2, 68, image=thumb, anchor="center")
         try:
             size = os.path.getsize(path)
@@ -298,7 +319,11 @@ class ProjectPanel(ttk.Frame):
         old = os.path.basename(path)
         new = simpledialog.askstring(u"이름 변경", u"새 파일 이름",
                                      initialvalue=old, parent=self)
+        new = (new or u"").strip()
         if not new or new == old:
+            return
+        if set('\\/:*?"<>|') & set(new):
+            messagebox.showerror(u"이름 변경", u"이름에 쓸 수 없는 문자가 있습니다.")
             return
         if not new.lower().endswith(IMAGE_EXT):
             new += os.path.splitext(old)[1]
@@ -316,6 +341,14 @@ class ProjectPanel(ttk.Frame):
                 u"이름 변경",
                 u"이 이미지를 참조하는 단계가 %d곳 있습니다.\n"
                 u"이름을 바꾸면 그 참조도 함께 고칩니다. 계속할까요?" % len(users)):
+            return
+        # 참조는 디스크의 파일에 고치고 열린 매크로를 다시 읽는다. 저장하지 않은
+        # 수정이 있으면 그때 말없이 사라지므로 먼저 묻는다.
+        macro = self.app.macro
+        if macro.path and macro.dirty and any(
+                os.path.normcase(os.path.abspath(p))
+                == os.path.normcase(os.path.abspath(macro.path))
+                for p, _node in users) and not self.app._confirm_discard():
             return
         try:
             for before, after in renames:
@@ -336,7 +369,7 @@ class ProjectPanel(ttk.Frame):
         if users:
             message += u"\n\n이 이미지를 참조하는 단계가 %d곳 있습니다. " \
                        u"삭제하면 그 단계가 실패합니다." % len(users)
-        message += u"\n\n되돌릴 수 없습니다. 계속할까요?"
+        message += u"\n\n휴지통으로 가지 않으며 되돌릴 수 없습니다. 계속할까요?"
         if not messagebox.askyesno(u"이미지 삭제", message):
             return
         try:

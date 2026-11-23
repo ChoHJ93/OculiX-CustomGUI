@@ -6,8 +6,8 @@
 
 * 위치는 줄 번호가 아니라 **파일·클래스·함수 이름**으로 적는다. 줄 번호는 금방 틀린다.
 * 파일 책임, 실행 흐름, 노드 추가 절차가 바뀌면 같은 작업 안에서 이 문서도 고친다.
-* 기준 시점: 2026-11-10, `feature/release-ux` (배포 준비: 경로 찾기, 환경 점검,
-  실행 취소, 검색 팔레트, 다크 메뉴 막대).
+* 기준 시점: 2026-11-23, `feature/tk-improvements` (대화상자 취소, 파일 조작 안전장치,
+  보이는 노드만 그리기). PySide6 전환은 폐기했다 — `feature/qt-migration` 에 기록만 남아 있다.
 
 ---
 
@@ -277,6 +277,44 @@ undo() / redo()
   `_sync_history_owner` 가 기록을 비운다. 되돌릴 때 `self.macro` 를 새로 만들면 안 되는 이유다.
 * `lastSelected` 는 스냅샷에서 뺀다 (`history.IGNORED_KEYS`). 노드를 눌러 보기만 해도 바뀌는 값이다.
 * 파일 조작(이미지 복사, 매크로 이름 변경, 하위 매크로 삭제)은 되돌려지지 않는다. 데이터만 되돌린다.
+* 트리 → 그래프 변환(`convert_to_graph`)은 같은 dict 를 비우고 채우므로 되돌릴 수 있다.
+
+### 대화상자의 취소
+
+매크로 설정(`edit_settings`), 감시 매크로(`edit_watch`), 조건 편집(`ConditionEditor._edit_dialog`)은
+열려 있는 동안 실제 데이터를 고치는 위젯을 쓴다. [취소]·Esc·창 닫기가 정말 취소가 되도록:
+
+* `_quiet_until_closed(dialog)` — 대화상자가 떠 있는 동안 `mark_dirty()` 가 아무 일도 하지 않는다
+  (`_quiet_edits`). 창이 어떤 경로로 닫히든 `<Destroy>` 에서 한 번만 풀린다.
+* 열 때 건드릴 수 있는 최상위 키(`_SETTINGS_KEYS`, `_WATCH_KEYS`)를 떠 두고, 취소하면 되돌린다.
+  확인하면 떠 둔 값과 달라졌을 때만 `mark_dirty()` 를 한 번 부른다 (실행 취소 한 단계).
+* 설정의 [확인]은 모든 칸을 먼저 검사한 뒤에 적용한다. 틀린 칸이 있으면 아무것도 바뀌지 않는다.
+* 새 대화상자가 데이터를 고친다면 같은 방식으로 만든다. 테스트는 `dialog.apply_changes` /
+  `dialog.cancel_changes` 로 누른다.
+
+### 파일 조작과 열려 있는 매크로
+
+`rename_macro` / `delete_macro` / `foldarize_macro` 는 지금 열린 매크로가 대상 자신, 그 폴더 안의
+하위 매크로, 호출하는 쪽 중 무엇인지 먼저 본다 (`_open_macro_inside`, `_open_macro_among`).
+걸리면 저장 여부를 묻고, 끝난 뒤 `_reload_macro` 로 디스크에서 다시 읽는다. 호출 참조는
+`_rewrite_call_refs` 가 고친다. 이미지 이름은 `schema.image_params` / `schema.rewrite_images` 로
+찾으므로 조건 안의 이미지와 드래그의 양 끝 이미지도 따라온다.
+
+### 속성 패널을 다시 짓는 때
+
+`build_properties` 는 위젯을 전부 부수고 새로 만든다. Tk 에서 위젯 하나를 만들어 화면에 올리는 데
+1ms 안팎이 들어서 노드 하나에 50~75ms 다 (2026-11-23 실측, 이 비용 자체는 줄이지 못했다).
+
+* 마우스로 **이미 고른 노드를 다시 누를 때**는 짓지 않는다 (`on_node_selected(pressed=True)` →
+  `_properties_current`). 패널이 그 노드를 보여 주고 있고, 지은 뒤로 `mark_dirty()` 가 한 번도
+  불리지 않았을 때만이다 (`_edit_serial`, `_props_built`). 실측 75ms → 12ms.
+* 그래서 **데이터를 고치고 `mark_dirty()` 를 빼먹으면** 실행 취소뿐 아니라 속성 패널도 낡은 값을 보여 준다.
+* 코드가 `on_node_selected(id)` 나 `build_properties()` 를 직접 부르면 늘 다시 짓는다.
+
+### 내부 오류
+
+tkinter 콜백에서 난 예외는 `_on_callback_error` (`root.report_callback_exception`) 가 받아
+`_crash_log` 로 파일에 남기고 로그 패널과 상태 줄에 알린다. 편집기는 계속 돈다.
 
 ### 검사 결과 표시
 
@@ -306,6 +344,10 @@ undo() / redo()
   팔레트 목록은 `schema.STEP_TYPES` 에서 만들어지므로 노드를 추가해도 따로 등록할 것이 없다.
 * `reveal_node(id)` 는 고르고 가운데로 옮긴다. `center_on_node` 는 보는 위치만, `focus_node` 는 선택만 바꾼다.
 * `dragging()` — 노드를 끌거나 연결선을 긋는 중. 편집기가 실행 취소 기록을 끊지 않는 데 쓴다.
+* `redraw()` 는 **보이는 것만** 그린다 (`_viewport`, `_in_view`, 여유 `VIEW_MARGIN`). 선은 양 끝
+  노드가 아니라 곡선의 네 점이 만드는 사각형으로 가른다. 그래서 캔버스 아이템으로 노드를 찾으면
+  안 된다 — 범위 선택 등은 `node_rect` 좌표로 계산한다. `drawn_nodes` 는 마지막에 그린 노드 수.
+  실측(2026-11-23): 노드 40개 21ms → 8ms, 200개 90ms → 7~10ms.
 
 ---
 
