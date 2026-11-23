@@ -658,6 +658,12 @@ class MacroEditorApp(object):
     # ------------------------------------------------------------ 패널 내용
 
     def _panel_library(self, parent):
+        # 버튼을 목록보다 먼저 놓는다. pack 은 먼저 놓인 것부터 자리를 주므로,
+        # 패널이 낮아지면 버튼이 아니라 목록이 줄어든다 (목록은 스크롤된다).
+        buttons = ttk.Frame(parent)
+        buttons.pack(side="bottom", fill="x", pady=(4, 0))
+        ttk.Button(buttons, text=u"호출 노드 추가", style="Accent.TButton",
+                   command=self.insert_call_node).pack(fill="x")
         lib_box = ttk.Frame(parent)
         lib_box.pack(fill="both", expand=True)
         self.library_list = tk.Listbox(lib_box, exportselection=False)
@@ -674,11 +680,6 @@ class MacroEditorApp(object):
         self.library_list.bind("<ButtonPress-1>", self._on_library_press)
         self.library_list.bind("<B1-Motion>", self._on_library_drag)
         self.library_list.bind("<ButtonRelease-1>", self._on_library_drop)
-
-        buttons = ttk.Frame(parent)
-        buttons.pack(fill="x", pady=(4, 0))
-        ttk.Button(buttons, text=u"호출 노드 추가", style="Accent.TButton",
-                   command=self.insert_call_node).pack(fill="x")
         self.refresh_library()
 
     def _panel_submacros(self, parent):
@@ -690,6 +691,23 @@ class MacroEditorApp(object):
         self.submacro_header = ttk.Label(parent, text=u"", style="Dim.TLabel",
                                          wraplength=280, justify="left")
         self.submacro_header.pack(fill="x", pady=(0, 2))
+        # 버튼이 목록보다 먼저다 (라이브러리 패널과 같은 이유). 예전에는 버튼 세 개가
+        # 세로로 쌓여 기본 배치에서 전부 패널 밖으로 밀려나 보이지 않았다.
+        buttons = ttk.Frame(parent)
+        buttons.pack(side="bottom", fill="x", pady=(4, 0))
+        # 부모로 가는 버튼은 하위 매크로를 편집할 때만 보인다 (refresh_submacros)
+        self.submacro_parent_btn = ttk.Button(buttons, text=u"⬑ 부모 매크로 열기",
+                                              command=self.open_parent_macro)
+        pair = ttk.Frame(buttons)
+        pair.pack(side="bottom", fill="x")
+        pair.columnconfigure(0, weight=1, uniform="submacro")
+        pair.columnconfigure(1, weight=1, uniform="submacro")
+        ttk.Button(pair, text=u"새 하위 매크로",
+                   command=self.new_submacro).grid(row=0, column=0, sticky="ew",
+                                                   padx=(0, 1))
+        ttk.Button(pair, text=u"호출 노드 추가", style="Accent.TButton",
+                   command=self.insert_submacro_call).grid(row=0, column=1,
+                                                           sticky="ew", padx=(1, 0))
         box = ttk.Frame(parent)
         box.pack(fill="both", expand=True)
         self.submacro_list = tk.Listbox(box, exportselection=False)
@@ -707,16 +725,6 @@ class MacroEditorApp(object):
         self.submacro_list.bind("<ButtonPress-1>", self._on_submacro_press)
         self.submacro_list.bind("<B1-Motion>", self._on_library_drag)
         self.submacro_list.bind("<ButtonRelease-1>", self._on_library_drop)
-
-        buttons = ttk.Frame(parent)
-        buttons.pack(fill="x", pady=(4, 0))
-        self.submacro_parent_btn = ttk.Button(buttons, text=u"⬑ 부모 매크로 열기",
-                                              command=self.open_parent_macro)
-        self.submacro_parent_btn.pack(fill="x", pady=(0, 2))
-        ttk.Button(buttons, text=u"새 하위 매크로",
-                   command=self.new_submacro).pack(fill="x")
-        ttk.Button(buttons, text=u"호출 노드 추가", style="Accent.TButton",
-                   command=self.insert_submacro_call).pack(fill="x", pady=(2, 0))
         self.refresh_submacros()
 
     def _panel_project(self, parent):
@@ -1621,6 +1629,11 @@ class MacroEditorApp(object):
         if self.submacro_parent_btn is not None:
             self.submacro_parent_btn.configure(
                 state="normal" if editing_sub else "disabled")
+            # 쓸 수 없을 때는 자리도 차지하지 않는다 - 패널이 낮아서 한 줄이 아쉽다
+            if editing_sub:
+                self.submacro_parent_btn.pack(side="top", fill="x", pady=(0, 2))
+            else:
+                self.submacro_parent_btn.pack_forget()
         if root is None:
             if self.macro.path:
                 text = u"폴더형 매크로에서만 하위 매크로를 쓸 수 있습니다"

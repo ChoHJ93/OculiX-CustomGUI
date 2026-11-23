@@ -3139,6 +3139,33 @@ try:
     check(u"부모 편집 중에는 [부모 열기] 가 꺼진다",
           str(app.submacro_parent_btn.cget("state")) == "disabled",
           app.submacro_parent_btn.cget("state"))
+    check(u"쓸 수 없는 [부모 열기] 는 자리도 차지하지 않는다",
+          app.submacro_parent_btn.winfo_manager() == "")
+
+    # 패널이 낮아지면 버튼이 아니라 목록이 줄어야 한다. pack 은 먼저 놓인 것부터
+    # 자리를 주므로, 버튼 줄이 목록보다 먼저 놓였는지를 본다. 기본 배치에서 하위
+    # 매크로 패널의 버튼 세 개가 전부 패널 밖으로 밀려나 안 보였다.
+    def _buttons_first(listbox):
+        box = listbox.master                    # 목록 + 스크롤바
+        order = box.master.pack_slaves()
+        rows = [w for w in order if w is not box
+                and any(isinstance(c, ttk_module.Button) or c.winfo_children()
+                        for c in w.winfo_children())]
+        return bool(rows) and all(order.index(w) < order.index(box) for w in rows)
+
+    check(u"하위 매크로 패널: 버튼이 목록보다 먼저 자리를 받는다",
+          _buttons_first(app.submacro_list))
+    check(u"라이브러리 패널: 버튼이 목록보다 먼저 자리를 받는다",
+          _buttons_first(app.library_list))
+    _pp_order = app.project.pack_slaves() if getattr(
+        app, "project", None) is not None else []
+    _pp_tree = app.project.tree.master.master if _pp_order else None
+    check(u"프로젝트 패널: 트리가 마지막에 자리를 받는다",
+          bool(_pp_order) and _pp_order[-1] is _pp_tree, u"%r" % (_pp_order,))
+    _dr = app.dock.default_ratios().get("left") or []
+    check(u"기본 배치: 하위 매크로 패널이 왼쪽 칸의 30% 이상",
+          len(_dr) == 2 and _dr[1] - _dr[0] >= 0.30 and _dr[0] >= 0.2
+          and 1 - _dr[1] >= 0.4, u"%r" % (_dr,))
     check(u"부모의 이미지 폴더는 자기 폴더",
           os.path.normcase(app.resource_dir()) ==
           os.path.normcase(os.path.abspath(_parent_dir)))
@@ -3153,6 +3180,8 @@ try:
           ["./ClosePopup", "./OpenMenu"])
     check(u"하위 편집 중에는 [부모 열기] 가 켜진다",
           str(app.submacro_parent_btn.cget("state")) == "normal")
+    check(u"그때는 [부모 열기] 가 보인다",
+          app.submacro_parent_btn.winfo_manager() == "pack")
     check(u"하위의 이미지 폴더는 부모 폴더",
           os.path.normcase(app.resource_dir()) ==
           os.path.normcase(os.path.abspath(_parent_dir)),

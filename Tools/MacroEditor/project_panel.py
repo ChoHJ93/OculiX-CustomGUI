@@ -36,7 +36,6 @@ class ProjectPanel(ttk.Frame):
 
         # 제목줄은 도킹 매니저가 그린다 (끌어서 옮길 수 있어야 하므로)
         body = ttk.Frame(self, style="Panel.TFrame")
-        body.pack(fill="both", expand=True)
 
         tree_box = ttk.Frame(body)
         tree_box.pack(fill="both", expand=True)
@@ -55,7 +54,6 @@ class ProjectPanel(ttk.Frame):
 
         # 미리보기
         preview = ttk.Frame(self, style="Panel.TFrame")
-        preview.pack(fill="x")
         # 미리보기 칸은 이미지를 골랐을 때만 자리를 차지한다. 늘 두면 좁은
         # 패널에서 폴더 트리가 몇 줄밖에 안 보인다.
         self._preview_header = ttk.Label(preview, text=u"미리보기",
@@ -69,7 +67,11 @@ class ProjectPanel(ttk.Frame):
         self.preview_shown = False
 
         buttons = ttk.Frame(self)
-        buttons.pack(fill="x", pady=(4, 0))
+        # 놓는 순서가 곧 자리를 받는 순서다: 버튼, 미리보기, 그리고 남는 곳에 트리.
+        # 트리를 먼저 놓으면 패널이 낮을 때 버튼이 패널 밖으로 밀려나 안 보인다.
+        buttons.pack(side="bottom", fill="x", pady=(4, 0))
+        preview.pack(side="bottom", fill="x")
+        body.pack(side="top", fill="both", expand=True)
         ttk.Button(buttons, text=u"새로고침", command=self.refresh).pack(
             side="left", fill="x", expand=True, padx=(0, 2))
         ttk.Button(buttons, text=u"탐색기", command=self.reveal_selected).pack(

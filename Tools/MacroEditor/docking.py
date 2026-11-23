@@ -100,7 +100,9 @@ class DockManager(object):
         """
         ratios = {"outer": [0.74], "top": [0.21, 0.73]}
         if self.layout == self.default_layout():
-            ratios["left"] = [0.27, 0.47]
+            # 라이브러리 22% / 하위 매크로 34% / 프로젝트 44%. 예전 값(27/20/53)은
+            # 하위 매크로 패널이 목록 두 줄만 남고 버튼이 전부 가려졌다.
+            ratios["left"] = [0.22, 0.56]
         return ratios
 
     def get_layout(self):
