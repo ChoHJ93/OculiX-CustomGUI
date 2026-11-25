@@ -32,6 +32,7 @@ def _flatten_tree(steps):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import paths
+import mousenav
 
 PROJECT = paths.PROJECT
 MACROS_DIR = paths.MACROS_DIR
@@ -132,6 +133,8 @@ SHORTCUT_HELP = u"""\
 파일
   Ctrl+N / Ctrl+O / Ctrl+S    새 매크로 / 열기 / 저장
   파일 > 예제 매크로 열기      함께 들어 있는 예제를 내 매크로로 복사해 열기
+  마우스 뒤로 / 앞으로 버튼     앞서 열었던 매크로 / 되돌아오기 전 매크로로 이동
+  Alt+← / Alt+→               위와 같음 (보기 > 이전 매크로 / 다음 매크로)
 
 편집
   Ctrl+Z / Ctrl+Y             실행 취소 / 다시 실행
@@ -390,6 +393,11 @@ class MacroEditorApp(object):
         self.history = history.History()
         self._history_macro = None
         self._history_job = None
+        # 열었던 매크로의 순서 (마우스 뒤로/앞으로 버튼). 편집기를 닫으면 사라진다.
+        self.trail = mousenav.Trail()
+        self._trail_moving = False
+        self._side_buttons = None
+        self._side_job = None
         self.undo_button = None
         self.redo_button = None
         self.status_info = None
@@ -425,6 +433,7 @@ class MacroEditorApp(object):
         self._check_environment()
         self._refresh_history_buttons()
         self.root.after_idle(lambda: widgets.dark_titlebar(self.root))
+        self.root.after_idle(self._start_side_buttons)
 
     # --------------------------------------------------------------- 레이아웃
 
@@ -524,6 +533,10 @@ class MacroEditorApp(object):
                     command=lambda k=key, a=area: self.dock.move_panel(k, a))
             m_view.add_cascade(label=u"%s 위치" % title, menu=sub)
         m_view.add_separator()
+        m_view.add_command(label=u"이전 매크로", accelerator=u"Alt+←",
+                           command=self.go_back)
+        m_view.add_command(label=u"다음 매크로", accelerator=u"Alt+→",
+                           command=self.go_forward)
         m_view.add_command(label=u"시작 노드로 이동", command=self.goto_entry_node)
         m_view.add_separator()
         m_view.add_command(label=u"레이아웃 초기화", command=self.reset_layout)
@@ -546,6 +559,8 @@ class MacroEditorApp(object):
             self.root.bind(key, lambda e: (self.redo(), "break")[1])
         for key in ("<Control-f>", "<Control-F>"):
             self.root.bind(key, lambda e: (self.open_node_finder(), "break")[1])
+        self.root.bind("<Alt-Left>", lambda e: (self.go_back(), "break")[1])
+        self.root.bind("<Alt-Right>", lambda e: (self.go_forward(), "break")[1])
         self.root.bind("<F1>", lambda e: self.show_shortcuts())
         self.root.bind("<F7>", lambda e: self.validate_macro())
         self.root.bind("<F5>", lambda e: self.run_macro())
@@ -988,6 +1003,74 @@ class MacroEditorApp(object):
             os.startfile(path)
         except Exception as exc:
             self.log_line(u"문서를 열지 못했습니다: %s (%s)" % (path, exc), "err")
+
+    # ------------------------------------------- 이전 / 다음 매크로로 이동
+
+    SIDE_BUTTON_POLL_MS = 30
+
+    def _start_side_buttons(self):
+        """마우스 옆 버튼을 지켜본다. Tk 8.6 은 이 버튼을 이벤트로 주지 않는다."""
+        try:
+            self._side_buttons = mousenav.SideButtons(self.root.winfo_id())
+        except Exception:
+            self._side_buttons = None
+        if self._side_buttons is not None and self._side_buttons.available:
+            self._poll_side_buttons()
+
+    def _poll_side_buttons(self):
+        self._side_job = None
+        for name in self._side_buttons.poll():
+            if name == mousenav.BACK:
+                self.go_back()
+            else:
+                self.go_forward()
+        try:
+            self._side_job = self.root.after(self.SIDE_BUTTON_POLL_MS,
+                                             self._poll_side_buttons)
+        except tk.TclError:
+            self._side_job = None
+
+    def _stop_side_buttons(self):
+        if self._side_job is not None:
+            try:
+                self.root.after_cancel(self._side_job)
+            except tk.TclError:
+                pass
+            self._side_job = None
+
+    def _note_trail(self, path):
+        """연 매크로를 이동 기록에 적는다. 뒤로/앞으로 옮기는 중에는 적지 않는다."""
+        if not self._trail_moving:
+            self.trail.visit(path)
+
+    def go_back(self):
+        """앞서 열었던 매크로로 간다. 옮겼으면 True."""
+        return self._step_trail(-1, u"이전에 열었던 매크로가 없습니다")
+
+    def go_forward(self):
+        """뒤로 가기 전에 보던 매크로로 간다. 옮겼으면 True."""
+        return self._step_trail(+1, u"다음 매크로가 없습니다")
+
+    def _step_trail(self, step, empty):
+        if self._trail_moving:
+            return False
+        if self.job and self.job.is_running():
+            self.status.set(u"실행 중에는 다른 매크로로 옮기지 않습니다")
+            return False
+        found = self.trail.peek(step, self.macro.path)
+        if found is None:
+            self.status.set(empty)
+            return False
+        position, path = found
+        self._trail_moving = True
+        try:
+            # 저장하지 않은 변경이 있으면 여기서 묻는다. 취소하면 그대로 남는다.
+            opened = self.open_macro_path(path)
+        finally:
+            self._trail_moving = False
+        if opened:
+            self.trail.moved(position)
+        return bool(opened)
 
     def _note_recent(self, path):
         """최근 연 매크로 목록 맨 앞에 올린다. 편집기를 닫을 때 저장된다."""
@@ -1907,18 +1990,19 @@ class MacroEditorApp(object):
     def open_macro_path(self, path):
         if not os.path.isfile(path):
             self.log_line(u"파일이 없습니다: %s" % path, "err")
-            return
+            return False
         if not self._confirm_discard():
-            return
+            return False
         try:
             self.macro = model.Macro.load(path)
         except Exception as exc:
             messagebox.showerror(u"열기 실패", u"%s\n\n%s" % (path, exc))
-            return
+            return False
         self.current_path = None
         self.apply_mode()
         self.focus_opened_macro()
         self.status.set(u"열림: %s" % path)
+        return True
 
     def open_macro_ref(self, ref):
         if not ref:
@@ -2175,6 +2259,7 @@ class MacroEditorApp(object):
         self.refresh_resume_button()
         self._sync_history_owner()
         self._note_recent(self.macro.path)
+        self._note_trail(self.macro.path)
         if self.macro.is_graph:
             self.mode = "graph"
             self.graph = graph_model.Graph(self.macro.data)
@@ -3795,6 +3880,7 @@ class MacroEditorApp(object):
             return False
         self.status.set(u"저장됨: %s" % target)
         self._note_recent(target)
+        self._note_trail(target)
         self._update_title()
         self.refresh_library()
         self.refresh_submacros()
@@ -5022,6 +5108,7 @@ class MacroEditorApp(object):
         if not self._confirm_discard():
             return
         self._stop_pause_controls()
+        self._stop_side_buttons()
         if self.runlog:
             self.runlog.abort(u"편집기를 닫음")
             self.runlog = None

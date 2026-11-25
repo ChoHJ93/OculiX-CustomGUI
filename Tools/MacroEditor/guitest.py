@@ -4828,6 +4828,103 @@ finally:
     app.apply_mode()
 
 
+# ---------------------------------------------------------------------------
+section(u"이전 / 다음 매크로로 이동 (마우스 옆 버튼)")
+
+import mousenav
+
+_nv_tmp = tempfile.mkdtemp(prefix="trail_")
+
+
+def _nv_write(name):
+    path = os.path.join(_nv_tmp, name, "macro.json")
+    os.makedirs(os.path.dirname(path))
+    with open(path, "wb") as handle:
+        handle.write(json.dumps(graph_model.blank(name), ensure_ascii=False,
+                                indent=2).encode("utf-8"))
+    return path
+
+
+def _nv_open():
+    return os.path.basename(os.path.dirname(app.macro.path or ""))
+
+
+_nv_real_ask = mb.askyesnocancel
+try:
+    _nv_a, _nv_b, _nv_c, _nv_d = [_nv_write(n) for n in "ABCD"]
+    app.trail = mousenav.Trail()
+    for _nv_path in (_nv_a, _nv_b, _nv_c):
+        app.open_macro_path(_nv_path)
+    check(u"뒤로 가면 앞서 연 매크로가 열린다",
+          app.go_back() and _nv_open() == "B", _nv_open())
+    check(u"한 번 더 뒤로", app.go_back() and _nv_open() == "A", _nv_open())
+    check(u"더 갈 곳이 없으면 그대로다",
+          not app.go_back() and _nv_open() == "A")
+    check(u"앞으로 가면 되돌아온다",
+          app.go_forward() and _nv_open() == "B", _nv_open())
+    check(u"뒤로/앞으로는 기록을 늘리지 않는다", len(app.trail.paths) == 3)
+    app.open_macro_path(_nv_d)
+    check(u"새로 열면 앞으로 갈 곳이 사라진다",
+          not app.go_forward() and _nv_open() == "D"
+          and [os.path.basename(os.path.dirname(p)) for p in app.trail.paths]
+          == ["A", "B", "D"])
+
+    # 지워진 매크로는 건너뛴다
+    shutil.rmtree(os.path.dirname(_nv_b))
+    check(u"없어진 매크로는 건너뛴다",
+          app.go_back() and _nv_open() == "A", _nv_open())
+    app.go_forward()
+
+    # 저장하지 않은 변경: 취소하면 옮기지 않는다
+    app.macro.dirty = True
+    mb.askyesnocancel = lambda *a, **k: None
+    check(u"저장 여부를 취소하면 옮기지 않는다",
+          not app.go_back() and _nv_open() == "D" and app.trail.index == 2)
+    mb.askyesnocancel = lambda *a, **k: False
+    check(u"버리기로 하면 옮긴다", app.go_back() and _nv_open() == "A")
+
+    # 저장 안 한 새 매크로에서 뒤로 가면 방금 보던 매크로다
+    app.macro = model.Macro(graph_model.blank(u"새 매크로"))
+    app.current_path = None
+    app.apply_mode()
+    check(u"새 매크로에서 뒤로 가면 방금 보던 매크로다",
+          app.go_back() and _nv_open() == "A", _nv_open())
+
+    # 옆 버튼 읽기: 새로 눌린 순간만, 편집기가 앞에 있을 때만
+    _nv_state = {mousenav.VK_XBUTTON1: (False, False),
+                 mousenav.VK_XBUTTON2: (False, False)}
+    _nv_front = [True]
+    _nv_buttons = mousenav.SideButtons(
+        read=lambda vk: _nv_state[vk], in_front=lambda: _nv_front[0])
+    check(u"안 누르면 아무 일도 없다", _nv_buttons.poll() == [])
+    _nv_state[mousenav.VK_XBUTTON1] = (True, True)
+    check(u"뒤로 버튼을 누르면 한 번 알린다",
+          _nv_buttons.poll() == [mousenav.BACK])
+    check(u"누르고 있는 동안 되풀이하지 않는다", _nv_buttons.poll() == [])
+    _nv_state[mousenav.VK_XBUTTON1] = (False, False)
+    _nv_buttons.poll()
+    _nv_state[mousenav.VK_XBUTTON2] = (False, True)
+    check(u"짧게 눌렀다 뗀 것도 잡는다",
+          _nv_buttons.poll() == [mousenav.FORWARD])
+    _nv_state[mousenav.VK_XBUTTON2] = (False, False)
+    _nv_buttons.poll()
+    _nv_front[0] = False
+    _nv_state[mousenav.VK_XBUTTON1] = (True, True)
+    check(u"다른 창이 앞에 있으면 무시한다", _nv_buttons.poll() == [])
+    _nv_front[0] = True
+    check(u"누른 채로 넘어온 것은 새로 누른 것이 아니다",
+          _nv_buttons.poll() == [])
+
+    check(u"도움말에 뒤로/앞으로 버튼이 있다",
+          u"마우스 뒤로 / 앞으로 버튼" in macro_editor.SHORTCUT_HELP)
+finally:
+    mb.askyesnocancel = _nv_real_ask
+    app.macro = model.Macro(graph_model.blank(u"새 매크로"))
+    app.current_path = None
+    app.apply_mode()
+    shutil.rmtree(_nv_tmp, ignore_errors=True)
+
+
 
 print("")
 print("=" * 62)

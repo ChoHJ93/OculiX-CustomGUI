@@ -82,6 +82,7 @@
 | `screenutil.py` | 논리 ↔ 물리 좌표 변환, GDI 픽셀 읽기, 지점의 창 정보(`window_at`: 제목·클래스·안쪽 사각형·프로세스) |
 | `runlog.py` | `Logs\Runs\` 실행 로그 파일 (최근 60개) |
 | `hotkey.py` | 실행 중에만 등록하는 전역 단축키 (F6 일시정지). 등록 스레드를 띄우기 전에 메인에서 `gc.collect()` 한다 (11절) |
+| `mousenav.py` | 마우스 뒤로/앞으로 버튼으로 앞서 연 매크로 오가기. `SideButtons`(Tk 8.6 이 옆 버튼 이벤트를 주지 않아 `GetAsyncKeyState` 를 30ms 마다 읽는다. 편집기 창이 앞에 있을 때만), `Trail`(연 순서 기록, tkinter 비의존). 기록은 `apply_mode` 와 저장에서 쌓는다 (`_note_trail`) |
 | `notify.py` | Windows 토스트 알림 (PowerShell `-EncodedCommand`) |
 | `settings.py` / `theme.py` | `layout.json` 개인 설정 (`OCULIX_EDITOR_SETTINGS` 로 다른 파일 지정 가능) / 다크 테마 |
 | `paths.py` | 프로젝트 루트(파일 위치에서 계산)와 Java·OculiX JAR 찾기. **경로 상수는 여기에만 있다.** tkinter 비의존 |
