@@ -129,6 +129,16 @@ LINKABLE_PREFIXES = (u"경고: ", u"정의 오류: ", u"이미지 없음: ", u"�
 
 RECENT_LIMIT = 10
 
+# 패널 이름 (도킹 매니저에 등록하는 키, 화면에 보이는 제목). [보기] 메뉴 순서다.
+PANEL_TITLES = (
+    (u"library", u"매크로 라이브러리"),
+    (u"submacros", u"하위 매크로"),
+    (u"project", u"프로젝트"),
+    (u"graph", u"노드 그래프"),
+    (u"properties", u"속성"),
+    (u"log", u"실행 로그"),
+)
+
 SHORTCUT_HELP = u"""\
 파일
   Ctrl+N / Ctrl+O / Ctrl+S    새 매크로 / 열기 / 저장
@@ -157,6 +167,12 @@ SHORTCUT_HELP = u"""\
   Ctrl+F5                     실패한 노드부터 이어서 실행
   F6                          일시정지 / 재개 (실행 중에는 다른 창에서도)
   F7                          매크로 검사 - 문제 있는 노드에 표식이 붙는다
+
+패널
+  제목줄 드래그                다른 영역으로 옮기기. 놓는 높이에 따라 패널 사이에 끼워진다
+  제목줄 우클릭                영역 보내기 / 위로 / 아래로 / 숨기기
+  제목줄의 ✕                   패널 숨기기 (보기 메뉴에서 다시 보이게 한다)
+  보기 > 레이아웃 초기화       패널 배치를 처음 상태로
 
 검사 결과의 노드 id (예: n12) 를 로그에서 누르면 그 노드로 이동합니다.
 """
@@ -521,10 +537,18 @@ class MacroEditorApp(object):
             state="normal" if notify.available() else "disabled")
 
         m_view = bar.add(u"보기")
-        for key, title in ((u"library", u"매크로 라이브러리"),
-                           (u"submacros", u"하위 매크로"), (u"project", u"프로젝트"),
-                           (u"graph", u"노드 그래프"), (u"properties", u"속성"),
-                           (u"log", u"실행 로그")):
+        # 패널 보이기/숨기기. 노드 그래프는 숨길 수 없어서 목록에 없다.
+        self.panel_vars = {}
+        for key, title in PANEL_TITLES:
+            if key == "graph":
+                continue
+            var = tk.BooleanVar(value=True)
+            self.panel_vars[key] = var
+            m_view.add_checkbutton(
+                label=u"%s 패널" % title, variable=var,
+                command=lambda k=key, v=var: self._toggle_panel(k, v))
+        m_view.add_separator()
+        for key, title in PANEL_TITLES:
             sub = tk.Menu(m_view, tearoff=0)
             theme.style_menu(sub)
             for area in docking.AREAS:
@@ -664,7 +688,8 @@ class MacroEditorApp(object):
                            restore_state=self._restore_project_state)
         self.dock.register("graph", u"노드 그래프", self._panel_graph,
                            save_state=self._save_graph_state,
-                           restore_state=self._restore_graph_state)
+                           restore_state=self._restore_graph_state,
+                           closable=False)
         self.dock.register("properties", u"속성", self._panel_properties)
         self.dock.register("log", u"실행 로그", self._panel_log,
                            save_state=self._save_log_state,
@@ -893,6 +918,25 @@ class MacroEditorApp(object):
     def _after_dock_change(self):
         """패널이 옮겨진 뒤. 제목줄 문구를 현재 상태에 맞춘다."""
         self._sync_view_title()
+        self._sync_panel_menu()
+
+    def _sync_panel_menu(self):
+        """[보기] 메뉴의 패널 체크 표시를 실제 상태에 맞춘다."""
+        dock = getattr(self, "dock", None)
+        for key, var in (getattr(self, "panel_vars", None) or {}).items():
+            if dock is not None:
+                var.set(not dock.is_hidden(key))
+
+    def _toggle_panel(self, key, var):
+        self.flush_property_edits()
+        self.dock.set_hidden(key, not var.get())
+        self._sync_panel_menu()
+
+    def show_panel(self, key):
+        """숨겨져 있으면 보이게 한다 (그 패널을 써야 하는 동작이 부른다)."""
+        if self.dock is not None and self.dock.is_hidden(key):
+            self.flush_property_edits()
+            self.dock.show_panel(key)
 
     def _build_status(self):
         self.status = tk.StringVar(value=u"준비")

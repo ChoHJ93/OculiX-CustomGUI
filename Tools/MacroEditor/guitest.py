@@ -1775,6 +1775,108 @@ app.dock.reset()
 root.update_idletasks()
 
 
+section("패널 순서 바꾸기와 숨기기")
+
+app.dock.reset()
+root.update_idletasks()
+check("기본은 숨긴 패널이 없다", app.dock.hidden == [])
+check("왼쪽 영역의 기본 순서",
+      app.dock.visible("left") == ["library", "submacros", "project"])
+app.dock.move_panel("project", "left", 0)
+check("같은 영역 안에서 맨 위로 끼워 넣기",
+      app.dock.visible("left") == ["project", "library", "submacros"],
+      u"%r" % (app.dock.visible("left"),))
+app.dock.move_panel("project", "left", 1)
+check("자기 자리 바로 아래에 놓으면 그대로다",
+      app.dock.visible("left") == ["project", "library", "submacros"])
+app.dock.move_panel("project", "left", 2)
+check("두 번째 패널 아래로",
+      app.dock.visible("left") == ["library", "project", "submacros"],
+      u"%r" % (app.dock.visible("left"),))
+app.dock.move_panel("log", "left", 1)
+check("다른 영역의 패널 사이에 끼워 넣기",
+      app.dock.visible("left") == ["library", "log", "project", "submacros"]
+      and app.dock.visible("bottom") == [],
+      u"%r" % (app.dock.visible("left"),))
+check("끼워 넣은 뒤에도 로그 위젯이 살아 있다", app.log is not None)
+check("한 칸 위로", app.dock.shift_panel("log", -1)
+      and app.dock.visible("left")[0] == "log")
+check("맨 위에서는 더 올라가지 않는다", app.dock.shift_panel("log", -1) is False)
+check("한 칸 아래로", app.dock.shift_panel("log", 1)
+      and app.dock.visible("left")[1] == "log")
+app.dock.reset()
+root.update_idletasks()
+
+check("노드 그래프는 숨길 수 없다",
+      app.dock.hide_panel("graph") is False and not app.dock.is_hidden("graph"))
+check("노드 그래프 제목줄에는 닫기 버튼이 없다",
+      getattr(app.dock.panels["graph"], "close_button", None) is None)
+check("다른 패널 제목줄에는 닫기 버튼이 있다",
+      getattr(app.dock.panels["log"], "close_button", None) is not None)
+app.log_line(u"숨기기 전 남긴 줄", "info")
+check("패널 숨기기", app.dock.hide_panel("log") and app.dock.is_hidden("log"))
+root.update_idletasks()
+check("숨긴 패널은 영역에서 빠진다",
+      app.dock.visible("bottom") == [] and "bottom" not in app.dock._area_panes)
+check("숨겨도 자리는 기억한다", app.dock.area_of("log") == "bottom")
+check("숨긴 패널의 위젯은 살아 있다 (로그가 계속 쌓인다)", app.log is not None)
+app.log_line(u"숨긴 동안 남긴 줄", "info")
+check("보기 메뉴의 체크 표시가 꺼진다", app.panel_vars["log"].get() is False)
+_saved_layout = app.dock.get_layout()
+check("숨김이 레이아웃에 저장된다", _saved_layout.get("hidden") == ["log"])
+check("예전 필드는 그대로다 (숨긴 패널도 areas 에 남는다)",
+      _saved_layout["areas"]["bottom"] == ["log"]
+      and set(_saved_layout) >= {"areas", "sashes", "ratios"})
+check("패널 다시 보이기", app.dock.show_panel("log")
+      and app.dock.visible("bottom") == ["log"])
+root.update_idletasks()
+check("다시 보여도 내용이 남아 있다",
+      u"숨기기 전 남긴 줄" in app.log.get("1.0", "end")
+      and u"숨긴 동안 남긴 줄" in app.log.get("1.0", "end"))
+check("보기 메뉴의 체크 표시가 켜진다", app.panel_vars["log"].get() is True)
+app.dock.set_layout(_saved_layout)
+root.update_idletasks()
+check("저장본을 읽으면 숨김이 되살아난다", app.dock.is_hidden("log"))
+app.panel_vars["log"].set(True)
+app._toggle_panel("log", app.panel_vars["log"])
+check("보기 메뉴로 다시 보이게 한다", not app.dock.is_hidden("log"))
+app.dock.hide_panel("properties")
+app.show_panel("properties")
+check("패널을 써야 하는 동작은 숨긴 패널을 보이게 한다",
+      not app.dock.is_hidden("properties"))
+app.dock.set_layout({"areas": {"left": ["library"], "center": ["graph"],
+                               "right": ["properties"], "bottom": ["log"]},
+                     "hidden": ["graph", "없는패널", "log"]})
+check("예전 형식·이상한 값: 숨길 수 없는 패널과 모르는 이름은 무시한다",
+      app.dock.hidden == ["log"], u"%r" % (app.dock.hidden,))
+app.dock.set_layout({"areas": {"left": ["library", "submacros", "project"],
+                               "center": ["graph"], "right": ["properties"],
+                               "bottom": ["log"]}})
+check("hidden 이 없는 예전 레이아웃은 전부 보인다", app.dock.hidden == [])
+
+# 크기 유지: 몫 계산은 창이 그려지지 않아도 확인할 수 있다
+app.dock.reset()
+app.dock._share = {"library": 0.5, "submacros": 0.2, "project": 0.3}
+app.dock._built = {"left": ["library", "submacros", "project"],
+                   "center": ["graph"], "right": ["properties"],
+                   "bottom": ["log"]}
+check("기억한 몫으로 분할 비율을 만든다",
+      app.dock._ratios_from_shares()["left"] == [0.5, 0.7],
+      u"%r" % (app.dock._ratios_from_shares(),))
+app.dock._built["left"] = ["library", "project"]
+check("숨긴 패널의 몫은 남은 패널이 비율대로 나눠 갖는다",
+      app.dock._ratios_from_shares()["left"] == [0.625],
+      u"%r" % (app.dock._ratios_from_shares(),))
+app.dock._built["left"] = ["library", "submacros", "project"]
+check("다시 보이면 기억한 몫을 되찾는다",
+      app.dock._ratios_from_shares()["left"] == [0.5, 0.7])
+check("놓을 자리: 영역 밖이면 없다", app.dock._drop_index(None, 0) is None)
+check("도움말에 패널 조작이 있다",
+      u"제목줄 드래그" in macro_editor.SHORTCUT_HELP
+      and u"패널 숨기기" in macro_editor.SHORTCUT_HELP)
+app.dock.reset()
+root.update_idletasks()
+
 section("설정 저장")
 
 check("테스트가 실제 설정 파일을 건드리지 않음",

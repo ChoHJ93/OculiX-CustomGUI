@@ -10,7 +10,11 @@
     └──────────────────────────┘
 
 한 영역에 여러 패널이 오면 세로로 쌓인다.
-패널 제목줄을 끌어서 다른 영역에 놓으면 옮겨진다.
+패널 제목줄을 끌어서 다른 영역에 놓으면 옮겨진다. 놓는 높이에 따라 그 영역의
+패널 사이에 끼워진다. 제목줄의 ✕ 로 숨기고 [보기] 메뉴에서 다시 보이게 한다.
+
+숨긴 패널도 **짓기는 한다** (화면에 붙이지 않을 뿐). 앱이 패널 안의 위젯을
+여기저기서 참조하는데, 숨겼다고 위젯이 없어지면 그 모든 자리가 깨진다.
 
 **tkinter는 위젯의 부모를 바꿀 수 없다.** 그래서 레이아웃이 바뀌면 패널 내용을
 다시 짓는다. 유지해야 하는 상태(로그 내용, 캔버스 확대율 등)는 각 패널이
@@ -31,6 +35,10 @@ AREA_LABELS = {
     "bottom": u"아래",
 }
 
+# 영역의 기본 몫 (가운데 줄의 폭에서 / 아래 영역은 전체 높이에서)
+AREA_SHARE = {"left": 0.21, "center": 0.52, "right": 0.27, "bottom": 0.26}
+MIN_SHARE = 0.03
+
 # 분할선을 끌다가 이만큼 멈춰 있으면 그 자리로 패널을 다시 배치한다.
 SASH_SETTLE_MS = 120
 SASH_GUIDE_PX = 3
@@ -39,8 +47,9 @@ SASH_GUIDE_PX = 3
 class DockPanel(object):
 
     def __init__(self, key, title, factory, save_state=None, restore_state=None,
-                 min_width=140, min_height=90):
+                 min_width=140, min_height=90, closable=True):
         self.key = key
+        self.closable = closable            # 숨길 수 있는 패널인가
         self.title = title
         self.factory = factory              # factory(parent_frame) -> None
         self.save_state = save_state        # () -> dict
@@ -61,6 +70,14 @@ class DockManager(object):
         self.panels = {}
         self.order = []
         self.layout = dict((area, []) for area in AREAS)
+        # 숨긴 패널. layout 에서는 빼지 않는다 - 다시 보일 때 제자리로 온다.
+        self.hidden = []
+        # 패널이 자기 영역에서 차지하던 몫, 영역이 차지하던 몫. 숨기거나 순서를
+        # 바꿔 다시 지을 때 이 값으로 분할선을 놓아 크기를 유지한다.
+        self._share = {}
+        self._area_share = {}
+        self._built = {}                    # 지금 화면에 지어진 영역 -> 패널들
+        self._drop_guide = None
         self._area_frames = {}
         self._area_panes = {}
         self._drag = None
@@ -77,8 +94,10 @@ class DockManager(object):
 
     # ------------------------------------------------------------------ 등록
 
-    def register(self, key, title, factory, save_state=None, restore_state=None):
-        panel = DockPanel(key, title, factory, save_state, restore_state)
+    def register(self, key, title, factory, save_state=None, restore_state=None,
+                 closable=True):
+        panel = DockPanel(key, title, factory, save_state, restore_state,
+                          closable=closable)
         self.panels[key] = panel
         self.order.append(key)
         return panel
@@ -138,6 +157,10 @@ class DockManager(object):
         # 비율도 함께 적는다. 픽셀만 있으면 창 크기가 달라졌을 때 오른쪽·아래
         # 패널이 구석으로 밀리고, 그 상태가 다시 저장돼 굳어 버린다.
         data["ratios"] = ratios
+        # 새 필드. 예전 편집기는 모르고 지나간다 (숨긴 패널이 다시 보일 뿐이다).
+        data["hidden"] = list(self.hidden)
+        self._capture()
+        data["shares"] = dict((k, round(v, 4)) for k, v in self._share.items())
         return data
 
     def set_layout(self, data):
@@ -158,6 +181,20 @@ class DockManager(object):
                     clean[area].append(key)
                     placed.add(key)
         self.layout = clean
+        self.hidden = []
+        for key in (data or {}).get("hidden") or []:
+            if key in self.panels and self.panels[key].closable \
+                    and key not in self.hidden:
+                self.hidden.append(key)
+        shares = (data or {}).get("shares")
+        self._share = {}
+        if isinstance(shares, dict):
+            for key in shares:
+                try:
+                    if key in self.panels:
+                        self._share[key] = max(MIN_SHARE, float(shares[key]))
+                except (TypeError, ValueError):
+                    pass
         sashes = (data or {}).get("sashes")
         ratios = (data or {}).get("ratios")
         if not sashes and not ratios:
@@ -172,6 +209,11 @@ class DockManager(object):
         if self._building:
             return
         self._building = True
+        keep = not sashes and not ratios
+        if keep:
+            # 분할선 위치를 따로 받지 않았다 (옮기기, 숨기기, 순서 바꾸기).
+            # 지금 크기를 재 뒀다가 다시 지은 뒤 그 몫대로 놓는다.
+            self._capture()
         try:
             states = {}
             for key, panel in self.panels.items():
@@ -194,13 +236,15 @@ class DockManager(object):
 
             self.top_row = ttk.PanedWindow(self.outer, orient="horizontal")
             self._bind_sash(self.top_row, horizontal=True)
-            has_top = any(self.layout[a] for a in ("left", "center", "right"))
+            self._built = dict((a, self.visible(a)) for a in AREAS
+                               if self.visible(a))
+            has_top = any(a in self._built for a in ("left", "center", "right"))
             if has_top:
                 self.outer.add(self.top_row, weight=4)
 
             weights = {"left": 1, "center": 4, "right": 2}
             for area in ("left", "center", "right"):
-                if not self.layout[area]:
+                if area not in self._built:
                     continue
                 pane = ttk.PanedWindow(self.top_row, orient="vertical")
                 self._bind_sash(pane, horizontal=False)
@@ -208,12 +252,21 @@ class DockManager(object):
                 self._area_panes[area] = pane
                 self._fill_area(area, pane)
 
-            if self.layout["bottom"]:
+            if "bottom" in self._built:
                 pane = ttk.PanedWindow(self.outer, orient="vertical")
                 self._bind_sash(pane, horizontal=False)
                 self.outer.add(pane, weight=1)
                 self._area_panes["bottom"] = pane
                 self._fill_area("bottom", pane)
+
+            # 숨긴 패널은 화면에 붙이지 않는 틀 안에 짓는다 (모듈 설명 참고)
+            attic = ttk.Frame(self.outer)
+            for key in self.order:
+                if key in self.hidden:
+                    self._build_panel(key, attic)
+
+            if keep:
+                ratios = self._ratios_from_shares()
 
             for key, panel in self.panels.items():
                 if panel.restore_state and key in states and states[key] is not None:
@@ -230,27 +283,119 @@ class DockManager(object):
         if self.on_change:
             self.on_change()
 
+    def visible(self, area):
+        """그 영역에서 지금 보이는 패널들 (위에서 아래 순서)."""
+        return [k for k in self.layout[area] if k not in self.hidden]
+
     def _fill_area(self, area, pane):
-        for key in self.layout[area]:
-            panel = self.panels[key]
+        for key in self._built[area]:
             holder = ttk.Frame(pane)
             pane.add(holder, weight=1)
-
-            header = tk.Label(holder, text=panel.title, anchor="w",
-                              bg=theme.BG_DARK, fg=theme.FG_DIM,
-                              font=theme.FONT_BOLD, padx=8, pady=5,
-                              cursor="fleur")
-            header.pack(fill="x")
-            panel.header = header
-            header.bind("<ButtonPress-1>", lambda e, k=key: self._drag_start(e, k))
-            header.bind("<B1-Motion>", self._drag_move)
-            header.bind("<ButtonRelease-1>", self._drag_end)
-            header.bind("<Button-3>", lambda e, k=key: self._header_menu(e, k))
-
-            body = ttk.Frame(holder)
-            body.pack(fill="both", expand=True)
+            self._build_panel(key, holder)
             self._area_frames[key] = holder
-            panel.factory(body)
+
+    def _build_panel(self, key, holder):
+        panel = self.panels[key]
+        bar = tk.Frame(holder, bg=theme.BG_DARK, bd=0, highlightthickness=0)
+        bar.pack(fill="x")
+        header = tk.Label(bar, text=panel.title, anchor="w",
+                          bg=theme.BG_DARK, fg=theme.FG_DIM,
+                          font=theme.FONT_BOLD, padx=8, pady=5,
+                          cursor="fleur")
+        panel.header = header
+        if panel.closable:
+            close = tk.Label(bar, text=u"✕", bg=theme.BG_DARK, fg=theme.FG_DIM,
+                             font=theme.FONT, padx=8, pady=5, cursor="hand2")
+            close.pack(side="right")
+            close.bind("<Button-1>", lambda e, k=key: self.hide_panel(k))
+            close.bind("<Enter>", lambda e, w=close: w.configure(fg="#ffffff"))
+            close.bind("<Leave>",
+                       lambda e, w=close: w.configure(fg=theme.FG_DIM))
+            try:
+                import widgets
+                widgets.tip(close, u"이 패널을 숨깁니다. [보기] 메뉴에서 다시 "
+                                   u"보이게 할 수 있습니다.")
+            except Exception:
+                pass
+            panel.close_button = close
+        header.pack(side="left", fill="x", expand=True)
+        for widget in (header, bar):
+            widget.bind("<ButtonPress-1>",
+                        lambda e, k=key: self._drag_start(e, k))
+            widget.bind("<B1-Motion>", self._drag_move)
+            widget.bind("<ButtonRelease-1>", self._drag_end)
+            widget.bind("<Button-3>", lambda e, k=key: self._header_menu(e, k))
+
+        body = ttk.Frame(holder)
+        body.pack(fill="both", expand=True)
+        panel.factory(body)
+
+    # ------------------------------------------------------------ 크기 유지
+
+    @staticmethod
+    def _spans(pane, count, horizontal):
+        """분할 창 안의 칸마다 차지한 몫. 아직 그려지기 전이면 None."""
+        total = pane.winfo_width() if horizontal else pane.winfo_height()
+        if total <= 1 or count <= 0:
+            return None
+        edges = [0] + [pane.sashpos(i) for i in range(count - 1)] + [total]
+        if any(b < a for a, b in zip(edges, edges[1:])):
+            return None
+        return [max(MIN_SHARE, (b - a) / float(total))
+                for a, b in zip(edges, edges[1:])]
+
+    def _capture(self):
+        """지금 화면의 크기를 몫으로 기억한다. 그려지기 전이면 아무것도 안 한다."""
+        try:
+            for area, pane in self._area_panes.items():
+                keys = self._built.get(area) or []
+                spans = self._spans(pane, len(keys), False)
+                for key, span in zip(keys, spans or []):
+                    self._share[key] = span
+            columns = [a for a in ("left", "center", "right")
+                       if a in self._area_panes]
+            if self.top_row is not None and columns:
+                spans = self._spans(self.top_row, len(columns), True)
+                for area, span in zip(columns, spans or []):
+                    self._area_share[area] = span
+            if "bottom" in self._area_panes and columns:
+                spans = self._spans(self.outer, 2, False)
+                if spans:
+                    self._area_share["bottom"] = spans[1]
+        except tk.TclError:
+            pass
+
+    @staticmethod
+    def _cuts(weights):
+        """몫 목록을 분할선 위치(0~1)로. 합이 1 이 되게 맞춘다."""
+        total = float(sum(weights)) or 1.0
+        cuts = []
+        run = 0.0
+        for weight in weights[:-1]:
+            run += weight / total
+            cuts.append(round(run, 4))
+        return cuts
+
+    def _ratios_from_shares(self):
+        """기억해 둔 몫으로 분할 비율을 만든다.
+
+        숨긴 패널의 몫은 남은 패널들이 지금 비율대로 나눠 갖고, 다시 보이면
+        기억해 둔 몫을 되찾는다.
+        """
+        ratios = {}
+        for area, keys in self._built.items():
+            if len(keys) > 1:
+                even = 1.0 / len(keys)
+                ratios[area] = self._cuts(
+                    [self._share.get(k, even) for k in keys])
+        columns = [a for a in ("left", "center", "right") if a in self._built]
+        if len(columns) > 1:
+            ratios["top"] = self._cuts(
+                [self._area_share.get(a, AREA_SHARE[a]) for a in columns])
+        if "bottom" in self._built and columns:
+            ratios["outer"] = [round(1.0 - self._area_share.get(
+                "bottom", AREA_SHARE["bottom"]), 4)]
+        return ratios
 
     def _panes_ready(self):
         """분할선을 놓을 수 있을 만큼 창이 실제로 그려졌는가.
@@ -480,6 +625,7 @@ class DockManager(object):
         else:
             self._ghost_label.configure(text=u"%s  (창 밖)" % panel.title,
                                         bg="#6b3030")
+        self._show_drop_guide(area, self._drop_index(area, event.y_root))
         self._ghost.geometry("+%d+%d" % (event.x_root + 14, event.y_root + 14))
 
     def _drag_end(self, event):
@@ -488,26 +634,130 @@ class DockManager(object):
         if self._ghost is not None:
             self._ghost.destroy()
             self._ghost = None
+        self._show_drop_guide(None, None)
         if not drag or not drag["moved"]:
             return
         area = self._area_at(event.x_root, event.y_root)
         if area:
-            self.move_panel(drag["key"], area)
+            self.move_panel(drag["key"], area,
+                            self._drop_index(area, event.y_root))
 
-    def move_panel(self, key, area):
+    def _drop_index(self, area, y_root):
+        """그 영역에 놓으면 보이는 패널 가운데 몇 번째 자리에 끼는가.
+
+        패널의 위쪽 절반에 놓으면 그 패널 앞, 아래쪽 절반이면 뒤다.
+        """
+        if not area or area not in self._built:
+            return None
+        index = 0
+        for key in self._built[area]:
+            holder = self._area_frames.get(key)
+            try:
+                middle = holder.winfo_rooty() + holder.winfo_height() / 2.0
+            except (tk.TclError, AttributeError):
+                return None
+            if y_root > middle:
+                index += 1
+        return index
+
+    def _show_drop_guide(self, area, index):
+        """놓일 자리를 가로선으로 보여 준다. area 가 None 이면 지운다."""
+        guide = self._drop_guide
+        if guide is not None:
+            try:
+                guide.destroy()
+            except tk.TclError:
+                pass
+            self._drop_guide = None
+        pane = self._area_panes.get(area) if area else None
+        if pane is None or index is None:
+            return
+        keys = self._built.get(area) or []
+        try:
+            if index < len(keys):
+                y = self._area_frames[keys[index]].winfo_y()
+            else:
+                y = pane.winfo_height() - SASH_GUIDE_PX
+            guide = tk.Frame(pane, bg=theme.ACCENT, bd=0, highlightthickness=0)
+            guide.place(x=0, y=max(0, y - 1), height=SASH_GUIDE_PX, relwidth=1)
+            guide.lift()
+            self._drop_guide = guide
+        except (tk.TclError, KeyError):
+            pass
+
+    def move_panel(self, key, area, index=None):
+        """패널을 그 영역으로 옮긴다.
+
+        `index` 는 그 영역에서 **보이는** 패널들 사이의 자리 (옮기는 패널 자신은
+        빼고 센다). 주지 않으면 다른 영역으로 갈 때 맨 아래에 붙고, 같은
+        영역이면 아무 일도 없다.
+        """
         if area not in AREAS or key not in self.panels:
             return
         current = self.area_of(key)
-        if current == area:
+        if current == area and index is None:
             return
-        # 마지막 남은 가운데 패널을 비우지 않는다
-        if current and len(self.layout[current]) == 1 and current == "center" \
-                and not self.layout["center"][:0]:
-            pass
+        before = list(self.layout[area])
+        if index is not None and current == area:
+            # 자기 자신 위에 놓은 경우를 가려낸다: 제자리면 순서가 그대로다
+            place = self.visible(area).index(key) if key in self.visible(area) \
+                else None
+            if place is not None and index > place:
+                index -= 1
+        others = [k for k in self.visible(area) if k != key]
+        anchor = others[index] if index is not None and index < len(others) \
+            else None
         if current:
             self.layout[current].remove(key)
-        self.layout[area].append(key)
+        if anchor is None:
+            self.layout[area].append(key)
+        else:
+            self.layout[area].insert(self.layout[area].index(anchor), key)
+        if current == area and self.layout[area] == before:
+            return
+        if key in self.hidden:
+            self.hidden.remove(key)
         self.rebuild()
+
+    def shift_panel(self, key, delta):
+        """같은 영역 안에서 한 칸 위(-1) / 아래(+1)로."""
+        area = self.area_of(key)
+        if not area or key in self.hidden:
+            return False
+        shown = self.visible(area)
+        place = shown.index(key)
+        target = place + delta
+        if target < 0 or target >= len(shown):
+            return False
+        other = shown[target]
+        items = self.layout[area]
+        a, b = items.index(key), items.index(other)
+        items[a], items[b] = items[b], items[a]
+        self.rebuild()
+        return True
+
+    # ----------------------------------------------------------- 숨기기 / 보이기
+
+    def is_hidden(self, key):
+        return key in self.hidden
+
+    def hide_panel(self, key):
+        panel = self.panels.get(key)
+        if panel is None or not panel.closable or key in self.hidden:
+            return False
+        self.hidden.append(key)
+        self.rebuild()
+        return True
+
+    def show_panel(self, key):
+        if key not in self.hidden:
+            return False
+        self.hidden.remove(key)
+        self.rebuild()
+        return True
+
+    def set_hidden(self, key, hidden):
+        return self.hide_panel(key) if hidden else self.show_panel(key)
 
     def area_of(self, key):
         for area in AREAS:
@@ -527,8 +777,24 @@ class DockManager(object):
             else:
                 menu.add_command(label=label,
                                  command=lambda a=area, k=key: self.move_panel(k, a))
+        shown = self.visible(current) if current else []
+        place = shown.index(key) if key in shown else -1
+        menu.add_separator()
+        menu.add_command(label=u"위로", state="normal" if place > 0 else "disabled",
+                         command=lambda k=key: self.shift_panel(k, -1))
+        menu.add_command(label=u"아래로",
+                         state="normal" if 0 <= place < len(shown) - 1
+                         else "disabled",
+                         command=lambda k=key: self.shift_panel(k, 1))
+        if self.panels[key].closable:
+            menu.add_separator()
+            menu.add_command(label=u"숨기기",
+                             command=lambda k=key: self.hide_panel(k))
         menu.tk_popup(event.x_root, event.y_root)
 
     def reset(self):
         self.layout = self.default_layout()
+        self.hidden = []
+        self._share = {}
+        self._area_share = {}
         self.rebuild(ratios=self.default_ratios())
