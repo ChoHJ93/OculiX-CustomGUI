@@ -369,7 +369,18 @@ class NodeCanvas(ttk.Frame):
                             decl.get("type"), u""))), "default"))
             return rows
         if ntype != "call":
-            return []
+            # 일반 노드가 값 핀으로 꺼내 놓은 칸 (`pins`). 없으면 예전과 같은 크기다.
+            pins = graph_model.node_pins(node)
+            rows = []
+            for name in sorted(pins.keys()):
+                if self._wired(node, name):
+                    rows.append((name, pins[name], u"", "wired"))
+                elif name in node:
+                    rows.append((name, pins[name],
+                                 self._value_text(node[name]), "set"))
+                else:
+                    rows.append((name, pins[name], u"값 필요", "missing"))
+            return rows
         decls = self.app.call_decls(node.get("macro"))
         if not decls or not (decls.get("params") or decls.get("outputs")):
             return []
@@ -906,6 +917,8 @@ class NodeCanvas(ttk.Frame):
             used = self._text_width(shown, font)
             if name == graph_model.VALUE_PIN and node.get("type") == "setVar":
                 name = u"값"
+            elif node.get("type") != "call" and name in graph_model.node_pins(node):
+                name = schema.field_label(node.get("type"), name)
             c.create_text(x + 20 * zoom, mid, anchor="w",
                           text=self._fit(name, font, room - used - 8 * zoom),
                           fill=SUBTEXT, font=font, tags=row_tag)

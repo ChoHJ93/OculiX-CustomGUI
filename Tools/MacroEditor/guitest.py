@@ -3688,6 +3688,141 @@ finally:
     app.macro.dirty = False
 
 
+section(u"칸에 값 꽂기 (값 핀으로 꺼내기)")
+
+# 정해진 칸(기다릴 시간, 입력할 글자, 로그 메시지, 반복 횟수, 제한시간)은 값 핀으로
+# 꺼내 값 선을 받을 수 있다. 목록 밖의 칸은 꺼낼 수 없다.
+_fp_logged = []
+_fp_orig_log = app.log_line
+
+
+def _fp_log(text, tag=None):
+    _fp_logged.append((text, tag))
+    return _fp_orig_log(text, tag) if tag else _fp_orig_log(text)
+
+
+try:
+    app.log_line = _fp_log
+    app.macro = model.Macro(dict(
+        graph_model.blank(u"핀 시험"),
+        variables=[{"name": "pause", "type": "float", "default": 0.3},
+                   {"name": "word", "type": "string"},
+                   {"name": "count", "type": "int", "default": 2}]))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+    root.update_idletasks()
+    _fp_cv = app.canvas_view
+    _fp_g = app.graph
+    _fp_wait = _fp_g.add_node(schema.new_step("wait"), 300, 40)
+    _fp_log_node = _fp_g.add_node(dict(schema.new_step("log"), message=u"안녕"),
+                                  300, 240)
+    _fp_click = _fp_g.add_node(schema.new_step("click"), 300, 440)
+    _fp_r1 = _fp_g.add_node({"type": "getVar", "name": "pause"}, 20, 40)
+    _fp_r2 = _fp_g.add_node({"type": "getVar", "name": "word"}, 20, 140)
+    _fp_r3 = _fp_g.add_node({"type": "getVar", "name": "count"}, 20, 240)
+    _fp_cv.redraw()
+    _fp_height = _fp_cv.node_height(_fp_wait)
+    _fp_before = copy.deepcopy(_fp_wait)
+
+    app.on_node_selected(_fp_wait["id"])
+    root.update_idletasks()
+    check(u"꺼낼 수 있는 칸에만 [값 핀] 이 있다",
+          sorted(app.pin_toggles) == ["seconds"], u"%r" % (sorted(app.pin_toggles),))
+    check(u"칸을 보기만 해서는 노드에 pins 가 생기지 않는다",
+          _fp_wait == _fp_before)
+    app.on_node_selected(_fp_click["id"])
+    root.update_idletasks()
+    check(u"목록 밖의 노드에는 [값 핀] 이 없다", not app.pin_toggles)
+    check(u"목록 밖의 칸은 꺼낼 수 없다",
+          app.set_field_pin(_fp_click, "point", True) is False
+          and "pins" not in _fp_click)
+    app.on_node_selected(_fp_log_node["id"])
+    root.update_idletasks()
+    check(u"로그 메시지도 꺼낼 수 있다", sorted(app.pin_toggles) == ["message"])
+
+    app.on_node_selected(_fp_wait["id"])
+    root.update_idletasks()
+    app.pin_toggles["seconds"][0].invoke()
+    root.update()
+    check(u"[값 핀] 을 켜면 노드에 pins 가 적힌다 (적어 둔 값은 그대로)",
+          _fp_wait.get("pins") == {"seconds": "float"}
+          and _fp_wait.get("seconds") == _fp_before.get("seconds")
+          and app.macro.dirty, u"%r" % (_fp_wait,))
+    check(u"노드에 그 칸의 값 줄이 생긴다",
+          _fp_cv.value_rows(_fp_wait)
+          == [("seconds", "float", u"%s" % (_fp_before["seconds"],), "set")]
+          and _fp_cv.node_height(_fp_wait)
+          == _fp_height + node_canvas.COLLAPSE_H + node_canvas.VALUE_ROW_H,
+          u"%r" % (_fp_cv.value_rows(_fp_wait),))
+    check(u"값 줄에는 칸의 이름이 화면의 말로 보인다",
+          schema.field_label("wait", "seconds") in
+          [_fp_cv.canvas.itemcget(i, "text")
+           for i in _fp_cv.canvas.find_withtag("node:%s" % _fp_wait["id"])
+           if _fp_cv.canvas.type(i) == "text"])
+    check(u"켠 뒤에도 [값 핀] 이 켜진 채로 다시 지어진다",
+          app.pin_toggles["seconds"][1].get() is True)
+
+    del _fp_logged[:]
+    check(u"문자열 변수는 시간 칸에 꽂히지 않는다",
+          _fp_cv.connect_data(_fp_r2["id"], "value", _fp_wait["id"], "seconds")
+          is False and any(u"타입이 다릅니다" in t for t, _g in _fp_logged))
+    check(u"실수 변수가 시간 칸에 꽂힌다",
+          _fp_cv.connect_data(_fp_r1["id"], "value", _fp_wait["id"], "seconds")
+          is True and _fp_cv.value_rows(_fp_wait)[0][3] == "wired")
+    check(u"정수 변수도 실수 칸에 꽂힌다 (자동으로 바뀐다)",
+          _fp_cv.connect_data(_fp_r3["id"], "value", _fp_wait["id"], "seconds")
+          is True)
+    _fp_cv.connect_data(_fp_r1["id"], "value", _fp_wait["id"], "seconds")
+    root.update()
+    check(u"꽂힌 칸은 속성 패널에서 값 칸 대신 [선 빼기] 가 나온다",
+          sorted(app.wired_widgets) == ["seconds"]
+          and "seconds" in app.pin_toggles)
+    _fp_e, _fp_w = _fp_g.validate()
+    check(u"값을 꽂은 매크로가 검사를 통과한다",
+          not [e for e in _fp_e if u"핀" in e or u"값 선" in e], u"%r" % (_fp_e,))
+    app.macro.data["entry"] = _fp_wait["id"]
+    _fp_saved = copy.deepcopy(app.macro.data)
+    graph_model.stamp_requires(_fp_saved)
+    check(u"값 핀을 쓰는 매크로에는 requires 가 붙는다",
+          _fp_saved.get("requires") == "variables")
+
+    app.pin_toggles["seconds"][0].invoke()
+    root.update()
+    check(u"[값 핀] 을 끄면 pins 와 꽂혀 있던 값 선이 함께 사라진다",
+          "pins" not in _fp_wait and "dataLinks" not in app.macro.data
+          and _fp_cv.node_height(_fp_wait) == _fp_height
+          and _fp_wait.get("seconds") == _fp_before.get("seconds"),
+          u"%r %r" % (_fp_wait, app.macro.data.get("dataLinks")))
+    check(u"끈 뒤에는 값 칸이 돌아온다",
+          not app.wired_widgets and app.pin_toggles["seconds"][1].get() is False)
+
+    # 실행 취소
+    app._sync_history_owner()
+    app.history.reset(app.macro.data)
+    app.set_field_pin(app.graph.node(_fp_log_node["id"]), "message", True)
+    app._commit_history()
+    check(u"값 핀 켜기를 실행 취소하면 pins 가 사라진다",
+          app.undo() and "pins" not in app.graph.node(_fp_log_node["id"]))
+
+    # 검사: 목록 밖의 칸
+    app.graph.node(_fp_click["id"])["pins"] = {"point": "int"}
+    _fp_e, _fp_w = app.graph.validate()
+    check(u"목록 밖의 칸을 값 핀으로 적은 매크로는 검사에서 막힌다",
+          any(u"값 핀으로 꺼낼 수 없습니다" in e for e in _fp_e), u"%r" % (_fp_e,))
+    del app.graph.node(_fp_click["id"])["pins"]
+
+    check(u"조건 안의 같은 이름 칸은 꺼낼 수 없다",
+          app.pinnable_type({"type": "wait", "seconds": 1}, "seconds") is None)
+    check(u"도움말에 값 핀 꺼내기가 있다", u"[값 핀]" in macro_editor.SHORTCUT_HELP)
+finally:
+    app.log_line = _fp_orig_log
+    app.macro = model.Macro(graph_model.blank(u"핀 시험 끝"))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+
+
 section(u"반복 - 횟수와 조건은 한쪽만")
 
 # 새 반복 노드에는 기본값 times 가 들어 있다. 조건을 골랐는데 times 가 남으면
@@ -5895,6 +6030,19 @@ try:
           not _ex_sub_errors
           and app.var_panel.rows[("outputs", 0)].texts[:2] == (u"참/거짓", u"found"),
           u"%r" % (_ex_sub_errors,))
+
+    # 값 핀 예제
+    check(u"값 핀 예제가 열리고 검사를 통과한다",
+          app.open_example("WaitFromVariable") is True
+          and not app.graph.validate(resolver=app.load_macro_data)[0])
+    check(u"값 핀 예제의 대기 노드에 값 선이 꽂혀 보인다",
+          app.canvas_view.value_rows(app.graph.node("n3"))
+          == [("seconds", "float", u"", "wired")],
+          u"%r" % (app.canvas_view.value_rows(app.graph.node("n3")),))
+    _ex_saved = copy.deepcopy(app.macro.data)
+    app.macro.save()
+    check(u"값 핀 예제는 저장해도 내용이 달라지지 않는다",
+          app.macro.data == _ex_saved)
 
     os.makedirs(os.path.join(_ex_macros, "NotExample"))
     check(u"없는 예제는 열지 않는다", app.open_example("NoSuchExample") is False)

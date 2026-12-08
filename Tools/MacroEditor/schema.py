@@ -472,6 +472,14 @@ def step_label(stype):
     return spec["label"] if spec else stype
 
 
+def field_label(stype, name):
+    """그 단계 종류의 칸 이름을 화면에 보이는 말로. 모르는 칸이면 이름 그대로."""
+    for field in fields_for(stype):
+        if field.get("name") == name:
+            return field.get("label") or name
+    return name
+
+
 def fields_for(stype):
     spec = STEP_TYPES.get(stype)
     if not spec:

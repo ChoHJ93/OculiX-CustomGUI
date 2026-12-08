@@ -686,6 +686,24 @@ check(u"받은 출력이 로그에 보인다",
       u"받은 출력: found=" in out and u"found = " in out, tail(out, 60))
 
 
+# =====================================================================
+section(u"15. 함께 배포하는 예제 '기다릴 시간을 변수로'")
+
+_example = os.path.join(PROJECT, "Examples", "WaitFromVariable")
+shutil.copytree(_example, os.path.join(MACROS, "WaitFromVariable"))
+_example_data = json.loads(open(os.path.join(_example, "macro.json"), "rb")
+                           .read().decode("utf-8"))
+check(u"값 핀 예제에 입력을 보내는 노드가 없다",
+      all(n.get("type") in ("log", "wait", "getVar", "setVar")
+          for n in _example_data["nodes"]))
+code, out = run(os.path.join(MACROS, "WaitFromVariable", "macro.json"))
+check(u"변수의 값이 기다릴 시간 칸으로 들어간다 (예제가 끝까지 돈다)",
+      code == 0 and u"두 번 기다렸습니다" in out
+      and u"값 받음: seconds = 0.3" in out, tail(out, 60))
+check(u"변수를 바꾼 뒤에는 바뀐 값으로 기다린다 (적어 둔 1초는 쓰이지 않는다)",
+      u"값 받음: seconds = 0.6" in out, tail(out, 60))
+
+
 print(u"\n" + u"=" * 60)
 print(u"passed %d / %d" % (len(PASS), len(PASS) + len(FAIL)))
 if FAIL:

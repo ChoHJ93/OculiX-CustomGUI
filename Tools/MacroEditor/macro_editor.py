@@ -208,6 +208,8 @@ SHORTCUT_HELP = u"""\
   타입이 다르면               이어지지 않고 로그에 이유가 나온다 (정수 → 실수만 자동)
   값 선 클릭 후 Delete        값 선 지우기. 꽂힌 입력 핀을 빈 곳으로 끌어 놓아도 빠진다
   선이 꽂힌 입력              적어 둔 값 대신 선의 값을 쓴다. 속성 패널에 [선 빼기] 가 나온다
+  속성 패널의 [값 핀]         그 칸을 노드의 값 핀으로 꺼낸다 (기다릴 시간, 입력할 글자, 로그
+                              메시지, 반복 횟수, 제한시간). 변수의 값으로 그 칸을 채울 때 쓴다
   값 읽기 노드                실행되지 않는다. 실행 선을 이을 수 없고 값 핀만 있다
   도구 > 노드 자동 정렬       값 읽기 노드를 그 값을 받는 노드 바로 위에 놓는다
   호출 노드를 꺼 두면         그 출력을 읽는 값 선을 검사(F7)가 경고한다
@@ -420,6 +422,7 @@ class MacroEditorApp(object):
         self.call_arg_widgets = {}
         self.call_into_widgets = {}
         self.wired_widgets = {}
+        self.pin_toggles = {}
         # 0 보다 크면 mark_dirty 가 아무 일도 하지 않는다. 대화상자(매크로 설정,
         # 감시 설정, 조건 편집)가 값을 고치는 동안 올려 둔다. [취소] 하면 고친
         # 것을 되돌리므로, 그 사이의 수정이 수정 표시나 실행 취소 기록에 남으면 안 된다.
@@ -2816,6 +2819,7 @@ class MacroEditorApp(object):
         self.call_arg_widgets = {}
         self.call_into_widgets = {}
         self.wired_widgets = {}
+        self.pin_toggles = {}
         for child in children:
             child.destroy()
 
@@ -2956,6 +2960,22 @@ class MacroEditorApp(object):
                 on_change()
             else:
                 self.refresh_tree_labels()
+
+        if self.pinnable_type(target, name) is not None:
+            # 이 칸은 값 핀으로 꺼낼 수 있다. 켜면 노드에 값 줄이 생기고, 거기
+            # 값 선을 꽂으면 적어 둔 값 대신 선의 값을 쓴다.
+            pinned = name in graph_model.node_pins(target)
+            pin_var = tk.BooleanVar(value=pinned)
+            toggle_pin = ttk.Checkbutton(
+                row, text=u"값 핀", variable=pin_var,
+                command=lambda: self.set_field_pin(target, name, pin_var.get()))
+            toggle_pin.pack(side="right", padx=(4, 0))
+            widgets.tip(toggle_pin, u"켜면 이 칸이 노드에 값 핀으로 나옵니다. 값 선을 꽂으면 "
+                            u"적어 둔 값 대신 선으로 들어온 값을 씁니다 "
+                            u"(예: 변수에 든 시간만큼 기다리기).")
+            self.pin_toggles[name] = (toggle_pin, pin_var)
+            if pinned and self._wired_notice(row, target, name):
+                return
 
         if ftype == "bool":
             var = tk.BooleanVar(value=bool(target.get(name, field.get("default", False))))
@@ -3422,6 +3442,48 @@ class MacroEditorApp(object):
             entry.bind("<FocusOut>", watched)
             entry.bind("<Return>", watched)
         type_combo.bind("<<ComboboxSelected>>", commit)
+
+    def pinnable_type(self, node, name):
+        """그 노드의 그 칸을 값 핀으로 꺼낼 수 있으면 타입, 아니면 None.
+
+        노드 형식에서, 캔버스에 있는 노드의 칸만. 조건이나 하위 항목의 칸은
+        이름이 같아도 꺼낼 수 없다.
+        """
+        if self.mode != "graph" or self.graph is None \
+                or not isinstance(node, dict) or not node.get("id") \
+                or self.graph.node(node.get("id")) is not node:
+            return None
+        spec = graph_model.pinnable(node.get("type")).get(name)
+        return spec[0] if spec else None
+
+    def set_field_pin(self, node, name, on):
+        """칸을 값 핀으로 꺼내거나 도로 넣는다. 넣으면 꽂혀 있던 값 선도 뺀다."""
+        ptype = self.pinnable_type(node, name)
+        if ptype is None:
+            return False
+        pins = graph_model.node_pins(node)
+        if bool(on) == (name in pins):
+            return True
+        if on:
+            node.setdefault("pins", {})[name] = ptype
+            self.status.set(u"'%s' 칸을 값 핀으로 꺼냈습니다 — 노드의 값 줄에 값 "
+                            u"선을 꽂으세요" % schema.field_label(node.get("type"),
+                                                            name))
+        else:
+            del pins[name]
+            if not pins:
+                node.pop("pins", None)      # 빈 표시는 파일에 남기지 않는다
+            if self.graph.disconnect_data(node["id"], name):
+                self.log_line(u"값 선 해제: %s.%s (값 핀을 껐습니다)"
+                              % (node["id"], name))
+            self.status.set(u"'%s' 칸의 값 핀을 껐습니다 — 적어 둔 값을 씁니다"
+                            % schema.field_label(node.get("type"), name))
+        self.mark_dirty()
+        canvas = getattr(self, "canvas_view", None)
+        if canvas is not None:
+            canvas.redraw()
+        self.root.after_idle(self.build_properties)
+        return True
 
     def _wired_notice(self, line, node, pin):
         """그 입력에 값 선이 꽂혀 있으면 값 칸 대신 안내와 [선 빼기] 를 놓는다.
