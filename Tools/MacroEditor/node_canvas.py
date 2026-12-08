@@ -58,6 +58,7 @@ THUMB_PAD = 6
 THUMB_GAP = 6          # 그림 여러 장을 나란히 놓을 때의 간격
 THUMB_LABEL_H = 13     # '시작' / '끝' 같은 자리 이름을 적는 줄
 COLLAPSE_H = 16        # 접기 아이콘 줄
+VALUE_ROW_H = 18       # 호출 노드의 값 줄 (입력 하나에 한 줄)
 PAD = 8
 CORNER = 7
 
@@ -139,6 +140,7 @@ class NodeCanvas(ttk.Frame):
         self._thumb_refs = []
         self.drawn_nodes = 0            # 마지막 redraw 에서 실제로 그린 노드 수
         self._font_cache = {}
+        self._width_cache = {}
         # 검사에서 문제가 나온 노드 {id: "err" | "warn"}. 편집기가 채운다.
         self.problems = {}
 
@@ -307,10 +309,77 @@ class NodeCanvas(ttk.Frame):
         want_h = max(8, int(box[1] * self.zoom) // 8 * 8)
         return imagecache.scaled(path, want_w, want_h)
 
+    @staticmethod
+    def values_collapsed(node):
+        """값 줄을 접어 뒀는가."""
+        return bool((node.get("ui") or {}).get("valuesCollapsed"))
+
+    def value_rows(self, node):
+        """호출 노드의 값 줄. [(이름, 타입, 보일 글자, 종류), ...]
+
+        종류: "set" 적어 둔 값 / "default" 대상의 기본값 / "missing" 값이 필요한데
+        없음. 대상 매크로의 선언에서 만든다 (편집기가 캐시한다 - 그릴 때마다
+        파일을 읽지 않는다). 입력이 없는 대상과 호출이 아닌 노드는 빈 목록이라
+        그런 노드의 크기는 예전과 같다.
+        """
+        if node.get("type") != "call":
+            return []
+        decls = self.app.call_decls(node.get("macro"))
+        if not decls or not decls.get("params"):
+            return []
+        args = node.get("args")
+        args = args if isinstance(args, dict) else {}
+        rows = []
+        for param in decls["params"]:
+            name = param.get("name")
+            if not name:
+                continue
+            if name in args:
+                rows.append((name, param.get("type"),
+                             self._value_text(args[name]), "set"))
+            elif "default" in param:
+                rows.append((name, param.get("type"),
+                             self._value_text(param["default"]), "default"))
+            else:
+                rows.append((name, param.get("type"), u"값 필요", "missing"))
+        return rows
+
+    def value_row_at(self, node_id, world_y):
+        """그 높이(월드 좌표)에 있는 값 줄의 이름. 값 줄이 아니면 None."""
+        node = self.graph.node(node_id) if self.graph else None
+        if node is None or self.values_collapsed(node):
+            return None
+        rows = self.value_rows(node)
+        if not rows:
+            return None
+        pins = graph_model.exec_pins(node.get("type"))
+        top = self._pos(node)[1] + HEADER_H + max(1, len(pins)) * PIN_ROW_H             + COLLAPSE_H
+        index = int((world_y - top) // VALUE_ROW_H)
+        if world_y < top or not 0 <= index < len(rows):
+            return None
+        return rows[index][0]
+
+    @staticmethod
+    def _value_text(value):
+        if graph_model.is_param_ref(value):
+            return u"$%s" % value.get(graph_model.PARAM_REF)
+        if value is True:
+            return u"참"
+        if value is False:
+            return u"거짓"
+        return u"%s" % (value,)
+
     def node_height(self, node):
         ntype = node.get("type")
         pins = graph_model.exec_pins(ntype)
         height = HEADER_H + max(1, len(pins)) * PIN_ROW_H
+        rows = self.value_rows(node)
+        if rows:
+            # 값 줄은 실행 핀 줄 **아래**에만 붙는다. 실행 핀의 자리가 그대로라
+            # 이미 그어 둔 선의 모양이 변하지 않는다.
+            height += COLLAPSE_H
+            if not self.values_collapsed(node):
+                height += len(rows) * VALUE_ROW_H
         if self._detail(node):
             height += DETAIL_H
         if self.node_image_paths(node):
@@ -547,7 +616,11 @@ class NodeCanvas(ttk.Frame):
 
         cursor_y = y + header + max(1, len(graph_model.exec_pins(ntype))) * PIN_ROW_H * self.zoom
 
-        # 이미지 매개변수 미리보기 (확대율을 따라간다)
+        rows = self.value_rows(node)
+        if rows:
+            cursor_y = self._draw_values(node, rows, x, w, cursor_y, tag, small)
+
+        # 이미지 미리보기 (확대율을 따라간다)
         if self.node_image_paths(node):
             cursor_y = self._draw_thumbs(node, x, w, cursor_y, tag, small)
 
@@ -568,6 +641,59 @@ class NodeCanvas(ttk.Frame):
             c.create_text(x, y, text=u"!", fill="#1a1a1f",
                           font=("맑은 고딕", max(6, int(9 * self.zoom)), "bold"),
                           tags=(tag, "node"))
+
+    def _draw_values(self, node, rows, x, w, cursor_y, tag, small):
+        """호출 노드의 값 줄을 그린다. 다음 y 를 돌려준다.
+
+        [ 2 ] = 이 호출이 적어 둔 값, ( 3 ) = 대상의 기본값(흐리게).
+        """
+        c = self.canvas
+        node_id = node.get("id")
+        collapsed = self.values_collapsed(node)
+        zoom = self.zoom
+        font = ("맑은 고딕", small)
+
+        fold_h = COLLAPSE_H * zoom
+        hit = ("valfold:%s" % node_id, tag, "node")
+        c.create_rectangle(x + 2 * zoom, cursor_y, x + w - 2 * zoom,
+                           cursor_y + fold_h, fill="", outline="", tags=hit)
+        c.create_text(x + 10 * zoom, cursor_y + fold_h / 2, anchor="w",
+                      text=(u"▶" if collapsed else u"▼"), fill=SUBTEXT,
+                      font=font, tags=hit)
+        c.create_text(x + 24 * zoom, cursor_y + fold_h / 2, anchor="w",
+                      text=(u"입력 %d개" % len(rows)) if collapsed else u"입력",
+                      fill=FAINT, font=font, tags=hit)
+        cursor_y += fold_h
+        if collapsed:
+            return cursor_y
+
+        row_h = VALUE_ROW_H * zoom
+        box = 3.5 * zoom
+        for name, ptype, text, kind in rows:
+            mid = cursor_y + row_h / 2
+            # 줄마다 누를 판을 깔지 않는다 (항목 수가 그리는 시간이다).
+            # 어느 줄을 눌렀는지는 높이로 계산한다 - value_row_at.
+            row_tag = (tag, "node")
+            c.create_rectangle(x + 10 * zoom - box, mid - box,
+                               x + 10 * zoom + box, mid + box,
+                               fill=graph_model.data_type_color(ptype),
+                               outline="", tags=row_tag)
+            if kind == "set":
+                shown, colour = u"[ %s ]" % text, TEXT
+            elif kind == "default":
+                shown, colour = u"( %s )" % text, FAINT
+            else:
+                shown, colour = text, theme.WARN
+            room = w - 36 * zoom
+            shown = self._fit(shown, font, room * 0.5)
+            c.create_text(x + w - 10 * zoom, mid, anchor="e", text=shown,
+                          fill=colour, font=font, tags=row_tag)
+            used = self._text_width(shown, font)
+            c.create_text(x + 20 * zoom, mid, anchor="w",
+                          text=self._fit(name, font, room - used - 8 * zoom),
+                          fill=SUBTEXT, font=font, tags=row_tag)
+            cursor_y += row_h
+        return cursor_y
 
     def _draw_thumbs(self, node, x, w, cursor_y, tag, small):
         """접기 아이콘과 이미지 미리보기를 그린다. 다음 y 를 돌려준다.
@@ -674,10 +800,21 @@ class NodeCanvas(ttk.Frame):
     def _text_width(self, text, spec):
         if not text:
             return 0
+        # 잰 값을 기억한다. measure 는 Tcl 을 한 번 다녀오는 호출이라, 값 줄처럼
+        # 글자가 많은 노드를 그릴 때 그리는 시간의 큰 몫을 차지했다 (실측).
+        key = (spec, text)
+        cache = self._width_cache
+        width = cache.get(key)
+        if width is not None:
+            return width
         try:
-            return self._font(spec).measure(text)
+            width = self._font(spec).measure(text)
         except tk.TclError:
             return len(text) * 7          # 폰트를 못 잡아도 그리기는 계속한다
+        if len(cache) > 4000:
+            cache.clear()
+        cache[key] = width
+        return width
 
     def _fit(self, text, spec, max_width):
         """`max_width` 픽셀 안에 들어가게 뒤를 잘라낸다.
@@ -788,6 +925,10 @@ class NodeCanvas(ttk.Frame):
         collapse = self._find_tag(tags, "collapse:")
         if collapse:
             self._toggle_images(collapse.split(":", 1)[1])
+            return
+        fold = self._find_tag(tags, "valfold:")
+        if fold:
+            self._toggle_values(fold.split(":", 1)[1])
             return
 
         outpin = self._find_tag(tags, "outpin:")
@@ -955,6 +1096,11 @@ class NodeCanvas(ttk.Frame):
             return
         node_id = self._node_at(event)
         if node_id:
+            name = self.value_row_at(node_id, self.to_world(event.x, event.y)[1])
+            if name:
+                # 값 줄 더블클릭 = 그 값을 고치는 칸으로 (몸통은 대상 매크로 열기)
+                self.app.focus_call_arg(node_id, name)
+                return
             node = self.graph.node(node_id)
             if node is not None and node.get("type") == "call":
                 self.app.open_macro_ref(node.get("macro"))
@@ -1171,6 +1317,19 @@ class NodeCanvas(ttk.Frame):
             ui.pop("imagesCollapsed", None)   # 기본값이면 키를 남기지 않는다
         else:
             ui["imagesCollapsed"] = True
+        self.app.mark_dirty()
+        self.redraw()
+
+    def _toggle_values(self, node_id):
+        """호출 노드의 값 줄을 접었다 폈다 한다 (보기 설정, 노드의 ui 에 둔다)."""
+        node = self.graph.node(node_id) if self.graph else None
+        if node is None:
+            return
+        ui = node.setdefault("ui", {})
+        if ui.get("valuesCollapsed"):
+            ui.pop("valuesCollapsed", None)   # 기본값이면 키를 남기지 않는다
+        else:
+            ui["valuesCollapsed"] = True
         self.app.mark_dirty()
         self.redraw()
 

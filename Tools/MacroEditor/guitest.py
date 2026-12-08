@@ -2162,6 +2162,154 @@ if _dialogs:
     _dlg.destroy()
 app.macro.data["settings"].pop("ocrLanguage", None)
 
+import copy
+
+section(u"호출 노드의 값 줄")
+
+# 호출 노드는 대상 매크로가 선언한 입력을 값 줄로 보여 준다. 실행 핀 아래에만
+# 붙어서 이미 그어 둔 선의 자리는 그대로여야 한다.
+import json as _vr_json
+import node_canvas as _vr_nc
+
+_vr_tmp = tempfile.mkdtemp(prefix="valrows_")
+_vr_saved_dir = macro_editor.MACROS_DIR
+macro_editor.MACROS_DIR = _vr_tmp
+
+
+def _vr_save(name, data):
+    folder = os.path.join(_vr_tmp, name)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "macro.json")
+    with open(path, "wb") as handle:
+        handle.write(_vr_json.dumps(data, ensure_ascii=False).encode("utf-8"))
+    return path
+
+
+def _vr_texts():
+    c = app.canvas_view.canvas
+    return [c.itemcget(i, "text") for i in c.find_all() if c.type(i) == "text"]
+
+
+try:
+    _vr_target = _vr_save("WithInputs", dict(
+        graph_model.blank(u"WithInputs"),
+        params=[{"name": "slot", "type": "int", "default": 1},
+                {"name": "who", "type": "string"}]))
+    _vr_save("NoInputs", graph_model.blank(u"NoInputs"))
+    _vr_caller = _vr_save("Caller", dict(
+        graph_model.blank(u"Caller"),
+        nodes=[{"id": "n1", "type": "call", "macro": "WithInputs",
+                "args": {"slot": 5}, "ui": {"x": 40, "y": 40}},
+               {"id": "n2", "type": "call", "macro": "NoInputs",
+                "ui": {"x": 40, "y": 240}}],
+        entry="n1", links=[{"from": "n1", "pin": "next", "to": "n2"}]))
+    app.macro = model.Macro.load(_vr_caller)
+    app.current_path = None
+    app.apply_mode()
+    app.canvas_view.zoom = 1.0
+    app.canvas_view.origin = [0, 0]
+    app.canvas_view.redraw()
+    root.update_idletasks()
+    _vr_before = copy.deepcopy(app.macro.data)
+    _vr_cv = app.canvas_view
+    _vr_n1, _vr_n2 = app.graph.node("n1"), app.graph.node("n2")
+
+    check(u"대상의 입력마다 값 줄이 생긴다",
+          _vr_cv.value_rows(_vr_n1) == [("slot", "int", u"5", "set"),
+                                        ("who", "string", u"값 필요", "missing")],
+          u"%r" % (_vr_cv.value_rows(_vr_n1),))
+    check(u"입력이 없는 대상은 값 줄이 없다", _vr_cv.value_rows(_vr_n2) == [])
+    _vr_plain_h = _vr_cv.node_height(_vr_n2)
+    check(u"값 줄만큼 노드가 아래로 길어진다",
+          _vr_cv.node_height(_vr_n1) - _vr_cv.node_height(
+              dict(_vr_n1, macro="NoInputs"))
+          == _vr_nc.COLLAPSE_H + 2 * _vr_nc.VALUE_ROW_H,
+          u"%r" % (_vr_cv.node_height(_vr_n1),))
+    check(u"실행 핀의 자리는 값 줄이 없는 노드와 같다",
+          [_vr_cv._output_anchor(_vr_n1, p)[1] - _vr_cv._pos(_vr_n1)[1]
+           for p in ("next", "fail")]
+          == [_vr_cv._output_anchor(_vr_n2, p)[1] - _vr_cv._pos(_vr_n2)[1]
+              for p in ("next", "fail")]
+          and _vr_cv._input_anchor(_vr_n1)[1] - _vr_cv._pos(_vr_n1)[1]
+          == _vr_cv._input_anchor(_vr_n2)[1] - _vr_cv._pos(_vr_n2)[1])
+    _vr_seen = _vr_texts()
+    check(u"적어 둔 값은 [ ] 로, 없는 값은 알림으로 보인다",
+          u"[ 5 ]" in _vr_seen and u"값 필요" in _vr_seen
+          and u"slot" in _vr_seen and u"who" in _vr_seen, u"%r" % (_vr_seen,))
+    _vr_n1["args"].pop("slot")
+    _vr_cv.redraw()
+    check(u"값을 안 적으면 대상의 기본값이 ( ) 로 보인다",
+          u"( 1 )" in _vr_texts(), u"%r" % (_vr_texts(),))
+    _vr_n1["args"]["slot"] = 5
+    check(u"그리기만 해서는 매크로가 바뀌지 않는다",
+          app.macro.data == _vr_before and not app.macro.dirty)
+
+    # 선언 캐시
+    check(u"선언은 캐시된다 (같은 것을 돌려준다)",
+          app.call_decls("WithInputs") is app.call_decls("WithInputs"))
+    _vr_save("WithInputs", dict(
+        graph_model.blank(u"WithInputs"),
+        params=[{"name": "slot", "type": "int", "default": 1}]))
+    check(u"캐시가 살아 있는 동안은 파일을 다시 읽지 않는다",
+          len(_vr_cv.value_rows(_vr_n1)) == 2)
+    app.forget_call_decls()
+    check(u"캐시를 버리면 바뀐 선언을 따라간다",
+          [r[0] for r in _vr_cv.value_rows(_vr_n1)] == ["slot"])
+    _vr_save("WithInputs", dict(
+        graph_model.blank(u"WithInputs"),
+        params=[{"name": "slot", "type": "int", "default": 1},
+                {"name": "who", "type": "string"}]))
+    app.refresh_library()
+    check(u"라이브러리를 새로 고치면 캐시도 버린다",
+          len(_vr_cv.value_rows(_vr_n1)) == 2)
+    check(u"없는 대상은 값 줄이 없다 (죽지 않는다)",
+          _vr_cv.value_rows({"type": "call", "macro": "Nowhere"}) == []
+          and app.call_decls("") is None)
+
+    # 접기
+    _vr_full = _vr_cv.node_height(_vr_n1)
+    _vr_cv._toggle_values("n1")
+    check(u"값 줄을 접으면 접기 줄만 남는다",
+          _vr_n1["ui"].get("valuesCollapsed") is True
+          and _vr_full - _vr_cv.node_height(_vr_n1) == 2 * _vr_nc.VALUE_ROW_H
+          and u"입력 2개" in _vr_texts() and app.macro.dirty,
+          u"%r" % (_vr_texts(),))
+    check(u"접힌 값 줄은 눌러지지 않는다",
+          _vr_cv.value_row_at("n1", 40 + _vr_nc.HEADER_H
+                              + 2 * _vr_nc.PIN_ROW_H + _vr_nc.COLLAPSE_H + 4) is None)
+    _vr_cv._toggle_values("n1")
+    check(u"다시 펴면 표시를 남기지 않는다",
+          "valuesCollapsed" not in _vr_n1["ui"]
+          and _vr_cv.node_height(_vr_n1) == _vr_full)
+
+    # 값 줄 더블클릭 -> 속성 패널의 그 칸
+    _vr_top = 40 + _vr_nc.HEADER_H + 2 * _vr_nc.PIN_ROW_H + _vr_nc.COLLAPSE_H
+    check(u"높이로 어느 값 줄인지 안다",
+          _vr_cv.value_row_at("n1", _vr_top + 2) == "slot"
+          and _vr_cv.value_row_at("n1", _vr_top + _vr_nc.VALUE_ROW_H + 2) == "who"
+          and _vr_cv.value_row_at("n1", _vr_top - 2) is None
+          and _vr_cv.value_row_at("n1", _vr_top + 2 * _vr_nc.VALUE_ROW_H + 2) is None
+          and _vr_cv.value_row_at("n2", 240 + 60) is None)
+    app.dock.hide_panel("properties")
+    root.update_idletasks()
+    check(u"값 줄에서 속성 패널의 그 칸으로 간다 (숨겨져 있으면 보이게 한다)",
+          app.focus_call_arg("n1", "who") is True
+          and not app.dock.is_hidden("properties")
+          and app.current_step_obj is app.graph.node("n1")
+          and sorted(app.call_arg_widgets) == ["slot", "who"],
+          u"%r" % (sorted(app.call_arg_widgets),))
+    check(u"없는 노드·없는 입력은 조용히 거절한다",
+          app.focus_call_arg("zz", "who") is False
+          and app.focus_call_arg("n1", "nope") is False)
+finally:
+    macro_editor.MACROS_DIR = _vr_saved_dir
+    shutil.rmtree(_vr_tmp, ignore_errors=True)
+    app.macro = model.Macro(graph_model.blank(u"값 줄 시험 끝"))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+
+
 section(u"변수 패널 - 입력")
 
 # 입력 선언은 예전에 [매크로 설정] 창 안에서 고쳤다. 지금은 변수 패널에서

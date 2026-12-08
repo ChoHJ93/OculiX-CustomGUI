@@ -133,6 +133,9 @@ RECENT_LIMIT = 10
 # 새 선언에 붙이는 이름의 앞부분 (뒤에 번호가 붙는다)
 _DECL_STEMS = {graph_model.PARAMS: "input"}
 
+# 호출 대상의 선언을 이 시간 동안은 파일을 보지 않고 그대로 쓴다 (call_decls)
+DECL_CACHE_SECONDS = 1.0
+
 # 패널 이름 (도킹 매니저에 등록하는 키, 화면에 보이는 제목). [보기] 메뉴 순서다.
 PANEL_TITLES = (
     (u"library", u"매크로 라이브러리"),
@@ -164,6 +167,7 @@ SHORTCUT_HELP = u"""\
   출력 핀 드래그               다른 노드에 놓으면 연결, 빈 곳에 놓으면 해제
   가운데 버튼 드래그 / 휠       화면 이동 / 확대·축소
   노드 더블클릭                호출 노드면 대상 매크로 열기
+  호출 노드의 값 줄 더블클릭    그 값을 고치는 속성 칸으로 (▼ 입력 을 누르면 값 줄 접기)
   우클릭                       노드 메뉴 / 노드 추가 메뉴
 
 실행
@@ -389,6 +393,9 @@ class MacroEditorApp(object):
         self.decl_selection = None
         self.decl_widgets = {}
         self._decl_busy = False
+        # 호출 대상의 선언 캐시 (call_decls) 와, 속성 패널의 넘길 값 칸들
+        self._decl_cache = {}
+        self.call_arg_widgets = {}
         # 0 보다 크면 mark_dirty 가 아무 일도 하지 않는다. 대화상자(매크로 설정,
         # 감시 설정, 조건 편집)가 값을 고치는 동안 올려 둔다. [취소] 하면 고친
         # 것을 되돌리므로, 그 사이의 수정이 수정 표시나 실행 취소 기록에 남으면 안 된다.
@@ -1266,6 +1273,7 @@ class MacroEditorApp(object):
             self.project.refresh()
 
     def refresh_library(self):
+        self.forget_call_decls()
         self._library_refs = self.available_macros()
         if self.library_list is None:
             return
@@ -2324,6 +2332,7 @@ class MacroEditorApp(object):
         """매크로 형식에 맞춰 가운데 화면을 노드 캔버스 / 트리 중 하나로 바꾼다."""
         # 매크로가 바뀌면 [이어서 실행] 도 그 매크로 기준으로 다시 본다
         self.refresh_resume_button()
+        self.forget_call_decls()        # 참조의 기준 폴더가 달라졌을 수 있다
         self._sync_history_owner()
         self._note_recent(self.macro.path)
         self._note_trail(self.macro.path)
@@ -2767,6 +2776,7 @@ class MacroEditorApp(object):
         self._prop_commits = []
         self._props_built = (None, -1)
         self.decl_widgets = {}
+        self.call_arg_widgets = {}
         for child in children:
             child.destroy()
 
@@ -3117,6 +3127,67 @@ class MacroEditorApp(object):
         parent.bind("<Configure>", fit, add="+")
         return label
 
+    def call_decls(self, ref):
+        """호출 대상이 선언한 입력·출력 {"params": [...], "outputs": [...]}.
+
+        대상을 못 읽으면 None. 노드 캔버스가 호출 노드를 **그릴 때마다** 부르므로
+        파일을 매번 읽지 않는다: 같은 참조는 DECL_CACHE_SECONDS 동안 그대로 쓰고,
+        그 뒤에는 수정 시각만 보고 달라졌을 때만 다시 읽는다. 이 편집기가 파일을
+        저장하거나 다른 매크로로 바꿀 때는 `forget_call_decls` 로 바로 버린다.
+        """
+        if not ref:
+            return None
+        base = self.macro.folder or MACROS_DIR
+        key = (base, ref)
+        now = time.time()
+        hit = self._decl_cache.get(key)
+        if hit is not None and now - hit[0] < DECL_CACHE_SECONDS:
+            return hit[2]
+        path = graph_model.resolve_macro_ref(ref, base)
+        try:
+            mtime = os.stat(path).st_mtime if path else None
+        except OSError:
+            mtime = None
+        if mtime is None:
+            self._decl_cache[key] = (now, None, None)
+            return None
+        if hit is not None and hit[1] == mtime:
+            self._decl_cache[key] = (now, mtime, hit[2])
+            return hit[2]
+        decls = None
+        try:
+            with open(path, encoding="utf-8-sig") as handle:
+                data = json.loads(handle.read())
+            decls = {"params": graph_model.declared(data, graph_model.PARAMS),
+                     "outputs": graph_model.declared(data, graph_model.OUTPUTS)}
+        except Exception:
+            decls = None
+        self._decl_cache[key] = (now, mtime, decls)
+        return decls
+
+    def forget_call_decls(self):
+        self._decl_cache.clear()
+
+    def focus_call_arg(self, node_id, name):
+        """호출 노드를 고르고 속성 패널의 그 넘길 값 칸에 커서를 둔다."""
+        canvas = getattr(self, "canvas_view", None)
+        if self.graph is None or canvas is None or self.graph.node(node_id) is None:
+            return False
+        self.show_panel("properties")
+        canvas = self.canvas_view
+        canvas.set_selection([node_id], active=node_id)
+        canvas.redraw()
+        entry = self.call_arg_widgets.get(name)
+        if entry is None:
+            return False
+        try:
+            entry.focus_set()
+            entry.selection_range(0, "end")
+            entry.icursor("end")
+        except tk.TclError:
+            return False
+        return True
+
     def load_macro_data(self, ref):
         """호출 대상 매크로의 원본 dict. 못 읽으면 None."""
         if not ref:
@@ -3261,6 +3332,7 @@ class MacroEditorApp(object):
             var = tk.StringVar(value=self._value_to_text(args.get(pname)))
             entry = ttk.Entry(line, textvariable=var)
             entry.pack(side="left", fill="x", expand=True)
+            self.call_arg_widgets[pname] = entry
 
             def commit(_e=None, pname=pname, ptype=ptype, var=var):
                 text = var.get().strip()
@@ -3908,6 +3980,7 @@ class MacroEditorApp(object):
             return False
         self.status.set(u"저장됨: %s" % self.macro.path)
         self._update_title()
+        self.forget_call_decls()
         self.refresh_library()
         self.refresh_submacros()
         self.refresh_project()
