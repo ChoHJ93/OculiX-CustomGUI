@@ -1066,7 +1066,7 @@ check(u"값에 따라 분기한다 (5/admin)",
       marks(_lines) == ["MAIN", "GREETER", "MANY", "ADMIN", "END"],
       u"%r" % (marks(_lines),))
 check(u"넘긴 값이 로그에 남는다", u'count=5, who="admin"' in _text)
-check(u"비교 결과가 로그에 남는다", u"매개변수 count = 5  >=  3  ->  True" in _text)
+check(u"비교 결과가 로그에 남는다", u"값 비교 count = 5  >=  3  ->  True" in _text)
 
 _code, _lines, _text = call_with({"who": "bob"}, "ParamCallerB")
 check(u"기본값이 쓰인다 (count 생략)",
@@ -1098,7 +1098,7 @@ _code, _lines, _text = call_with({}, "ParamMissing")
 check(u"필수 값을 빠뜨리면 호출하지 않는다", "GREETER" not in marks(_lines),
       u"%r" % (marks(_lines),))
 check(u"무엇이 빠졌는지 알려 준다",
-      u"매개변수 오류" in _text and u"who" in _text)
+      u"입력 오류" in _text and u"who" in _text)
 
 # 단독 실행(편집기의 F5 / Shift+F5)에는 값을 넘겨주는 쪽이 없다.
 # 예전에는 매개변수가 전부 비어 있어서, 기본값을 적어 둔 것까지 None 으로
@@ -1120,9 +1120,9 @@ _code, _lines, _text = run_graph(_solo, "ParamSolo")
 check(u"단독 실행이 선언의 기본값을 쓴다",
       marks(_lines) == ["SOLO", "DEFAULT-USED"], u"%r" % (marks(_lines),))
 check(u"어떤 기본값을 썼는지 알려 준다",
-      u"매개변수 기본값을 씁니다" in _text and u"count=1" in _text)
+      u"입력의 기본값을 씁니다" in _text and u"count=1" in _text)
 check(u"기본값이 없는 것은 비워 두고 알린다",
-      u"기본값이 없어 비워 둔 매개변수: who" in _text)
+      u"기본값이 없어 비워 둔 입력: who" in _text)
 
 # 중간 노드부터 돌려도(Shift+F5) 마찬가지다 - 시작 지점만 다를 뿐이다
 _code, _lines, _text = run_graph(_solo, "ParamSoloFrom", start_node=_s1["id"])

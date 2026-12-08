@@ -302,11 +302,11 @@ path = save("Wire", build(u"Wire", [
 code, out = run(path)
 check(u"끝까지 돈다", code == 0, tail(out))
 check(u"변수 -> 호출 입력 (선이 적어 둔 값보다 우선한다)",
-      u"매개변수: x=6" in out and u"x=99" not in out, tail(out))
-check(u"호출 출력 -> 다음 호출 입력", out.count(u"매개변수: x=6") == 2, tail(out))
+      u"입력: x=6" in out and u"x=99" not in out, tail(out))
+check(u"호출 출력 -> 다음 호출 입력", out.count(u"입력: x=6") == 2, tail(out))
 check(u"호출 출력 -> 값 넣기 (더하기)", u"total: 1 -> 7" in out, tail(out))
 check(u"정수 -> 실수는 자동으로 바뀐다",
-      u"매개변수: f=6.0" in out and u"ratio: 0.0 -> 6.0" in out, tail(out))
+      u"입력: f=6.0" in out and u"ratio: 0.0 -> 6.0" in out, tail(out))
 check(u"입력을 값 읽기로 꺼내 돌려주기에 꽂는다",
       u"돌려줌: out=6.0" in out, tail(out))
 

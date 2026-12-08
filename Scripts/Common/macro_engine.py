@@ -1171,7 +1171,7 @@ class Engine(object):
             cond.get("value"), ptype, u"조건의 비교값")
         op = cond.get("op")
         result = graph_model.compare_params(actual, op, wanted)
-        self.log(u"    매개변수 %s = %s  %s  %s  ->  %s"
+        self.log(u"    값 비교 %s = %s  %s  %s  ->  %s"
                  % (name, self._show(name, actual), op,
                     self._param_text(wanted), result))
         return result
@@ -2485,7 +2485,7 @@ class GraphEngine(Engine):
             self._data_fault = True
         if trouble:
             for line in trouble:
-                self.log(u"    매개변수 오류: %s" % line)
+                self.log(u"    입력 오류: %s" % line)
             stack.pop()
             return self._call_failed(node)
 
@@ -2494,12 +2494,12 @@ class GraphEngine(Engine):
         bound, trouble = graph_model.bind_params(data, supplied)
         if trouble:
             for line in trouble:
-                self.log(u"    매개변수 오류: %s" % line)
+                self.log(u"    입력 오류: %s" % line)
             stack.pop()
             return self._call_failed(node)
         if bound:
             hidden = graph_model.secret_names(data)
-            self.log(u"    매개변수: %s"
+            self.log(u"    입력: %s"
                      % u", ".join(u"%s=%s" % (
                          k, u"(숨김)" if k in hidden
                          else self._param_text(bound[k]))
@@ -3039,17 +3039,17 @@ def _standalone_params(macro):
             continue
         try:
             values[name] = graph_model.coerce_param(
-                param["default"], param.get("type"), u"매개변수 '%s'" % name)
+                param["default"], param.get("type"), u"입력 '%s'" % name)
         except graph_model.ParamError as exc:
             missing.append(name)
-            notes.append(u"매개변수 '%s' 의 기본값을 쓸 수 없습니다: %s"
+            notes.append(u"입력 '%s' 의 기본값을 쓸 수 없습니다: %s"
                          % (name, exc))
     if values:
-        notes.append(u"단독 실행 - 매개변수 기본값을 씁니다: %s"
+        notes.append(u"단독 실행 - 입력의 기본값을 씁니다: %s"
                      % u", ".join(u"%s=%s" % (k, values[k])
                                   for k in sorted(values)))
     if missing:
-        notes.append(u"단독 실행 - 기본값이 없어 비워 둔 매개변수: %s"
+        notes.append(u"단독 실행 - 기본값이 없어 비워 둔 입력: %s"
                      % u", ".join(sorted(missing)))
     return values, notes
 

@@ -111,6 +111,7 @@ try:
     import screenutil
     import settings
     import theme
+    import varpanel
     import widgets
 except Exception:
     _crash_log(_crash_report(u"편집기 import 실패"))
@@ -129,12 +130,16 @@ LINKABLE_PREFIXES = (u"경고: ", u"정의 오류: ", u"이미지 없음: ", u"�
 
 RECENT_LIMIT = 10
 
+# 새 선언에 붙이는 이름의 앞부분 (뒤에 번호가 붙는다)
+_DECL_STEMS = {graph_model.PARAMS: "input"}
+
 # 패널 이름 (도킹 매니저에 등록하는 키, 화면에 보이는 제목). [보기] 메뉴 순서다.
 PANEL_TITLES = (
     (u"library", u"매크로 라이브러리"),
     (u"submacros", u"하위 매크로"),
     (u"project", u"프로젝트"),
     (u"graph", u"노드 그래프"),
+    (u"variables", u"변수"),
     (u"properties", u"속성"),
     (u"log", u"실행 로그"),
 )
@@ -173,6 +178,13 @@ SHORTCUT_HELP = u"""\
   제목줄 우클릭                영역 보내기 / 위로 / 아래로 / 숨기기
   제목줄의 ✕                   패널 숨기기 (보기 메뉴에서 다시 보이게 한다)
   보기 > 레이아웃 초기화       패널 배치를 처음 상태로
+
+변수 패널
+  [+ 추가]                    입력(이 매크로를 호출할 때 받는 값) 선언
+  줄 클릭                      속성 패널에서 이름 / 타입 / 기본값 / 설명 고치기
+  줄 우클릭                    위로 / 아래로 / 삭제
+  이름을 바꾸면                이 매크로 안에서 쓰는 자리와 호출하는 매크로도 함께 고친다
+  편집 > 입력 추가             패널이 숨겨져 있어도 보이게 하고 하나 추가
 
 검사 결과의 노드 id (예: n12) 를 로그에서 누르면 그 노드로 이동합니다.
 """
@@ -371,6 +383,12 @@ class MacroEditorApp(object):
         # (아직 안 넣었나? 함수, 넣는 함수) 짝을 담는다. flush_property_edits 참조.
         self._prop_commits = []
         self._flushing_props = False
+        # 변수 패널. 고른 선언은 (구역, 번호) 로 들고 있다 - 고르면 속성 패널이
+        # 노드 대신 그 선언을 보여 준다.
+        self.var_panel = None
+        self.decl_selection = None
+        self.decl_widgets = {}
+        self._decl_busy = False
         # 0 보다 크면 mark_dirty 가 아무 일도 하지 않는다. 대화상자(매크로 설정,
         # 감시 설정, 조건 편집)가 값을 고치는 동안 올려 둔다. [취소] 하면 고친
         # 것을 되돌리므로, 그 사이의 수정이 수정 표시나 실행 취소 기록에 남으면 안 된다.
@@ -494,6 +512,8 @@ class MacroEditorApp(object):
                            command=self.open_node_palette)
         m_edit.add_command(label=u"노드 찾기...", accelerator="Ctrl+F",
                            command=self.open_node_finder)
+        m_edit.add_command(label=u"입력 추가",
+                           command=lambda: self.add_decl(graph_model.PARAMS))
         m_edit.add_separator()
         m_edit.add_command(label=u"복제", accelerator="Ctrl+D",
                            command=self.duplicate_step)
@@ -690,6 +710,7 @@ class MacroEditorApp(object):
                            save_state=self._save_graph_state,
                            restore_state=self._restore_graph_state,
                            closable=False)
+        self.dock.register("variables", u"변수", self._panel_variables)
         self.dock.register("properties", u"속성", self._panel_properties)
         self.dock.register("log", u"실행 로그", self._panel_log,
                            save_state=self._save_log_state,
@@ -912,6 +933,8 @@ class MacroEditorApp(object):
         self.tree_view = None
         self.tree = None
         self.prop_frame = None
+        self.var_panel = None
+        self.decl_widgets = {}
         self.log = None
         self.view_label = None
 
@@ -2065,7 +2088,7 @@ class MacroEditorApp(object):
             self.status.set(u"이미지를 지정할 노드를 먼저 선택하세요")
             return
         if "image" not in [f["name"] for f in schema.fields_for(step.get("type"))]:
-            self.status.set(u"'%s' 노드에는 이미지 매개변수가 없습니다"
+            self.status.set(u"'%s' 노드에는 이미지를 넣는 칸이 없습니다"
                             % schema.step_label(step.get("type")))
             return
         folder = self.resource_dir()
@@ -2328,8 +2351,10 @@ class MacroEditorApp(object):
                 self.refresh_tree()
         self._sync_view_title()
         self.current_step_obj = None
+        self.decl_selection = None
         if getattr(self, "prop_frame", None) is not None:
             self.build_properties()
+        self.refresh_variables()
         if getattr(self, "library_list", None) is not None:
             self.refresh_library()
         if getattr(self, "submacro_list", None) is not None:
@@ -2383,6 +2408,7 @@ class MacroEditorApp(object):
             self.current_step_obj = None
         else:
             self.current_step_obj = self.graph.node(node_id)
+        self._drop_decl_selection()
         if pressed and self._properties_current():
             # 이미 이 노드를 보여 주고 있고 그 뒤로 고친 것이 없다. 패널을 다시
             # 지으면 위젯 수십 개를 부수고 만드느라 50ms 안팎이 든다 (2026-11-23
@@ -2530,6 +2556,7 @@ class MacroEditorApp(object):
     def on_select(self, _event=None):
         path = self.selected_path()
         self.current_path = path
+        self._drop_decl_selection()
         self.build_properties()
 
     def _on_tree_right_click(self, event):
@@ -2739,8 +2766,15 @@ class MacroEditorApp(object):
             return
         self._prop_commits = []
         self._props_built = (None, -1)
+        self.decl_widgets = {}
         for child in children:
             child.destroy()
+
+        picked = self.selected_decl()
+        if picked is not None:
+            # 변수 패널에서 고른 선언이 노드보다 먼저다 (UE 의 Details 와 같다)
+            self._build_decl_properties(*picked)
+            return
 
         if self.mode == "graph":
             step = self.current_step_obj
@@ -2996,7 +3030,7 @@ class MacroEditorApp(object):
                 changed()
             combo.bind("<<ComboboxSelected>>", on_param)
             if not names:
-                ttk.Label(row, text=u"(선언된 매개변수 없음)",
+                ttk.Label(row, text=u"(선언된 입력 없음)",
                           style="Dim.TLabel").pack(side="left", padx=(6, 0))
 
         elif ftype == "foreach":
@@ -3140,7 +3174,7 @@ class MacroEditorApp(object):
                     return
             if name in graph_model.param_names(self.macro.data):
                 self.status.set(
-                    u"'%s' 는 선언된 매개변수와 이름이 같습니다. 다른 이름을 쓰세요"
+                    u"'%s' 는 선언된 입력과 이름이 같습니다. 다른 이름을 쓰세요"
                     % name)
                 return
             # 값 반복은 횟수/조건과 함께 쓸 수 없다. 고른 쪽만 남긴다.
@@ -3208,7 +3242,7 @@ class MacroEditorApp(object):
         declared = graph_model.declared_params(data)
         args = node.setdefault("args", {})
         if not declared:
-            ttk.Label(box, text=u"이 매크로는 매개변수를 선언하지 않았습니다",
+            ttk.Label(box, text=u"이 매크로는 입력을 선언하지 않았습니다",
                       style="Dim.TLabel").pack(anchor="w")
         for param in declared:
             pname = param.get("name")
@@ -4049,7 +4083,15 @@ class MacroEditorApp(object):
         self.macro.dirty = True
         self.current_path = None
         self.current_step_obj = None
+        shown_decl = self.decl_selection
         self.apply_mode()
+        self.decl_selection = shown_decl
+        if self.selected_decl() is None:
+            self.decl_selection = None
+        else:
+            # 되돌린 뒤에도 보던 선언을 그대로 보여 준다
+            self.build_properties()
+            self.refresh_variables()
         canvas = getattr(self, "canvas_view", None)
         if self.mode == "graph" and canvas is not None and picked:
             canvas.set_selection(picked, active=active)
@@ -4134,97 +4176,458 @@ class MacroEditorApp(object):
 
     # --------------------------------------------------------------- 도구
 
-    def _build_param_editor(self, parent, dialog):
-        """매개변수 선언 목록을 편집한다. UE 의 public variable 목록에 해당한다.
+    # ------------------------------------------------- 변수 패널과 선언
+    #
+    # 선언(입력 등)을 고치는 일은 전부 여기를 거친다. 패널(varpanel)은 보여
+    # 주고 고르기만 한다. 이름을 바꾸거나 지우면 그 이름을 쓰는 자리도 고쳐야
+    # 하는데, 호출하는 쪽은 다른 파일이라 실행 취소가 닿지 않는다. 그래서
+    # 몇 군데인지 먼저 알리고, 사본을 남기고, 열린 매크로도 함께 저장한다.
 
-        선언은 macro.json 최상위 `params` 에 저장된다. 설정(settings)이 아니라
-        최상위인 이유: 실행 환경 설정이 아니라 이 매크로의 **인터페이스**다.
-        """
-        for child in parent.winfo_children():
-            child.destroy()
+    def _panel_variables(self, parent):
+        self.var_panel = varpanel.VariablePanel(self, parent)
 
-        params = self.macro.data.setdefault("params", [])
+    def refresh_variables(self):
+        if getattr(self, "var_panel", None) is not None:
+            self.var_panel.refresh()
 
-        head = ttk.Frame(parent)
-        head.pack(fill="x")
-        for text, width in ((u"이름", 18), (u"타입", 12), (u"기본값", 14)):
-            ttk.Label(head, text=text, width=width).pack(side="left")
+    def selected_decl(self):
+        """변수 패널에서 고른 선언 (구역, 번호, 선언). 없으면 None."""
+        picked = self.decl_selection
+        if not picked:
+            return None
+        items = self.macro.data.get(picked[0])
+        if not isinstance(items, list) or not 0 <= picked[1] < len(items) \
+                or not isinstance(items[picked[1]], dict):
+            return None
+        return picked[0], picked[1], items[picked[1]]
 
-        type_keys = list(graph_model.PARAM_TYPES)
-        type_labels = [graph_model.PARAM_TYPE_LABELS[t] for t in type_keys]
+    def select_decl(self, key, index=0):
+        """선언을 고른다. key 가 None 이면 고른 것을 푼다."""
+        self.flush_property_edits()
+        self.decl_selection = None if key is None else (key, index)
+        self.build_properties()
+        if self.var_panel is not None:
+            self.var_panel.highlight()
 
-        def redraw():
-            self.mark_dirty()
-            self._build_param_editor(parent, dialog)
+    def _drop_decl_selection(self):
+        """노드를 고르면 선언 선택은 풀린다 (속성 패널은 하나뿐이다)."""
+        if self.decl_selection is None:
+            return
+        self.flush_property_edits()
+        self.decl_selection = None
+        if self.var_panel is not None:
+            self.var_panel.highlight()
 
-        for index, param in enumerate(params):
-            line = ttk.Frame(parent)
-            line.pack(fill="x", pady=2)
+    def focus_decl_name(self, key, index):
+        """그 선언의 이름 칸으로 간다 (패널의 줄을 더블클릭했을 때)."""
+        if self.decl_selection != (key, index):
+            self.select_decl(key, index)
+        self.show_panel("properties")
+        entry = self.decl_widgets.get("name")
+        if entry is not None:
+            try:
+                entry.focus_set()
+                entry.selection_range(0, "end")
+            except tk.TclError:
+                pass
 
-            name_var = tk.StringVar(value=param.get("name", ""))
-            entry = ttk.Entry(line, textvariable=name_var, width=18)
-            entry.pack(side="left")
+    def _family_data(self):
+        """가족의 변수를 가진 매크로 데이터. 하위 매크로면 부모 파일을 읽는다."""
+        root, editing_sub = self._family_state()
+        if not editing_sub:
+            return self.macro.data
+        try:
+            handle = open(os.path.join(root, "macro.json"), "rb")
+            try:
+                return json.loads(handle.read().decode("utf-8"))
+            finally:
+                handle.close()
+        except Exception:
+            return None
 
-            def rename(_e=None, param=param, name_var=name_var):
-                param["name"] = name_var.get().strip()
-                self.mark_dirty()
-            entry.bind("<FocusOut>", rename)
-            entry.bind("<Return>", rename)
+    def _decl_changed(self):
+        self.mark_dirty()
+        canvas = getattr(self, "canvas_view", None)
+        if self.mode == "graph" and canvas is not None:
+            canvas.redraw()             # 노드 요약에 이름이 보인다
+        self.refresh_variables()
 
-            combo = ttk.Combobox(line, values=type_labels, state="readonly",
-                                 width=10)
-            ptype = param.get("type", "string")
-            if ptype in type_keys:
-                combo.current(type_keys.index(ptype))
-            combo.pack(side="left", padx=2)
+    def _decl_items(self, key, index):
+        items = self.macro.data.get(key)
+        if not isinstance(items, list) or not 0 <= index < len(items) \
+                or not isinstance(items[index], dict):
+            return None
+        return items
 
-            def retype(_e=None, param=param, combo=combo):
-                param["type"] = type_keys[combo.current()]
-                self.mark_dirty()
-            combo.bind("<<ComboboxSelected>>", retype)
+    def add_decl(self, key=graph_model.PARAMS):
+        """선언을 하나 더한다. 패널이 숨겨져 있으면 보이게 한다."""
+        self.show_panel("variables")
+        self.flush_property_edits()
+        data = self.macro.data
+        taken = set(graph_model.readable_types(data, self._family_data()).keys())
+        taken.update(graph_model.decl_names(data, key))
+        stem = _DECL_STEMS.get(key, "value")
+        number = 1
+        while "%s%d" % (stem, number) in taken:
+            number += 1
+        items = data.get(key)
+        if not isinstance(items, list):
+            items = data[key] = []
+        name = "%s%d" % (stem, number)
+        items.append({"name": name, "type": "string"})
+        self._decl_changed()
+        self.select_decl(key, len(items) - 1)
+        self.status.set(u"%s 추가: %s — 속성 패널에서 이름과 타입을 고치세요"
+                        % (graph_model.DECL_LABELS[key], name))
+        return name
 
-            default_var = tk.StringVar(
-                value=self._value_to_text(param.get("default"))
-                if "default" in param else "")
-            dentry = ttk.Entry(line, textvariable=default_var, width=14)
-            dentry.pack(side="left", padx=2)
+    def move_decl(self, key, index, delta):
+        self.flush_property_edits()
+        items = self._decl_items(key, index)
+        other = index + delta
+        if items is None or not 0 <= other < len(items):
+            return False
+        items[index], items[other] = items[other], items[index]
+        self.decl_selection = (key, other)
+        self._decl_changed()
+        self.build_properties()
+        return True
 
-            def set_default(_e=None, param=param, default_var=default_var):
-                text = default_var.get().strip()
-                if text == "":
-                    param.pop("default", None)   # 기본값 없음 = 호출 시 필수
-                    self.mark_dirty()
-                    return
+    def _decl_uses(self, key, name):
+        """이 매크로 안에서 그 이름을 쓰는 자리의 수."""
+        if not name:
+            return 0
+        trial = copy.deepcopy(self.macro.data)
+        return graph_model.rename_uses(trial, name, name + u"\u0001")
+
+    def _decl_callers(self, key, name):
+        """이 매크로를 부르면서 그 입력/출력을 건드리는 다른 파일 [(경로, 자리 수)]."""
+        if not name or not self.macro.path:
+            return []
+        target = os.path.normcase(os.path.abspath(self.macro.path))
+        files = {}
+        roots = [MACROS_DIR]
+        family, _sub = self._family_state()
+        if family:
+            roots.append(family)        # Macros 밖에 있는 가족 (예제 등)
+        for root in roots:
+            for _ref, _name, path in graph_model.list_macros(
+                    root, include_subs=True):
+                files.setdefault(os.path.normcase(os.path.abspath(path)), path)
+        found = []
+        for norm in sorted(files):
+            if norm == target:
+                continue
+            path = files[norm]
+            try:
+                handle = open(path, "rb")
                 try:
-                    param["default"] = graph_model.coerce_param(
-                        text, param.get("type"), param.get("name") or u"기본값")
-                except graph_model.ParamError as exc:
-                    messagebox.showerror(u"기본값", u"%s" % exc, parent=dialog)
-                    return
-                self.mark_dirty()
-            dentry.bind("<FocusOut>", set_default)
-            dentry.bind("<Return>", set_default)
+                    data = json.loads(handle.read().decode("utf-8"))
+                finally:
+                    handle.close()
+            except Exception:
+                continue
+            count = graph_model.call_io_uses(
+                data, self._calls_me(os.path.dirname(path), target), key, name)
+            if count:
+                found.append((path, count))
+        return found
 
-            def remove(index=index):
-                params.pop(index)
-                redraw()
-            ttk.Button(line, text=u"삭제", width=6, command=remove).pack(
-                side="left", padx=(4, 0))
+    @staticmethod
+    def _calls_me(folder, target):
+        def is_target(ref):
+            resolved = graph_model.resolve_macro_ref(ref, folder)
+            return bool(resolved) and \
+                os.path.normcase(os.path.abspath(resolved)) == target
+        return is_target
 
-        def add():
-            existing = set(graph_model.param_names(self.macro.data))
-            number = len(params) + 1
-            while ("param%d" % number) in existing:
-                number += 1
-            params.append({"name": "param%d" % number, "type": "string"})
-            redraw()
-        ttk.Button(parent, text=u"+ 매개변수 추가", command=add).pack(
-            anchor="w", pady=(6, 0))
+    @staticmethod
+    def _caller_notice(callers, what):
+        return (u"\n\n이 매크로를 호출하는 다른 매크로 %d개(%d군데)도 함께 고칩니다 — %s."
+                u"\n\n· 고치기 전 사본을 그 파일 옆에 '.bak-이름변경-날짜' 로 남깁니다."
+                u"\n· 지금 열린 매크로도 바로 저장합니다."
+                u"\n· 다른 파일의 변경은 실행 취소(Ctrl+Z)로 되돌려지지 않습니다."
+                % (len(callers), sum(n for _p, n in callers), what))
 
-        if params:
-            ttk.Label(parent,
-                      text=u"기본값을 비우면 호출할 때 반드시 값을 넘겨야 합니다.",
-                      style="Dim.TLabel").pack(anchor="w", pady=(4, 0))
+    def _apply_to_callers(self, callers, key, old, new):
+        """호출하는 파일들을 고친다. `new` 가 None 이면 그 자리를 치운다."""
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = os.path.normcase(os.path.abspath(self.macro.path))
+        files = places = 0
+        for path, _count in callers:
+            try:
+                handle = open(path, "rb")
+                try:
+                    raw = handle.read()
+                finally:
+                    handle.close()
+                data = json.loads(raw.decode("utf-8"))
+                is_target = self._calls_me(os.path.dirname(path), target)
+                if new is None:
+                    count = graph_model.drop_call_io(data, is_target, key, old)
+                else:
+                    count = graph_model.rename_call_io(data, is_target, key,
+                                                       old, new)
+                if not count:
+                    continue
+                backup = open(u"%s.bak-이름변경-%s" % (path, stamp), "wb")
+                try:
+                    backup.write(raw)
+                finally:
+                    backup.close()
+                out = open(path, "wb")
+                try:
+                    out.write(json.dumps(data, ensure_ascii=False,
+                                         indent=2).encode("utf-8"))
+                finally:
+                    out.close()
+                files += 1
+                places += count
+            except Exception as exc:
+                self.log_line(u"호출하는 매크로를 고치지 못했습니다 (%s): %s"
+                              % (path, exc), "err")
+        self.save_macro()
+        self.log_line(u"호출하는 매크로 %d개, %d군데를 고쳤습니다 "
+                      u"(고치기 전 사본: *.bak-이름변경-%s)"
+                      % (files, places, stamp), "ok")
+        return places
+
+    def remove_decl(self, key, index):
+        self.flush_property_edits()
+        items = self._decl_items(key, index)
+        if items is None or self._decl_busy:
+            return False
+        label = graph_model.DECL_LABELS[key]
+        name = items[index].get("name")
+        shared = graph_model.decl_names(self.macro.data, key).count(name) > 1
+        inside = 0 if shared else self._decl_uses(key, name)
+        callers = [] if shared else self._decl_callers(key, name)
+        if inside or callers:
+            message = u"%s '%s' 을(를) 지웁니다." % (label, name)
+            if inside:
+                message += (u"\n\n이 매크로 안의 %d군데가 이 값을 씁니다. 그 자리는 "
+                            u"그대로 남고, 매크로 검사(F7)가 어디인지 알려 줍니다."
+                            % inside)
+            if callers:
+                message += self._caller_notice(callers, u"넘기던 값을 지웁니다")
+            self._decl_busy = True
+            try:
+                agreed = messagebox.askyesno(u"%s 삭제" % label, message,
+                                             parent=self.root)
+            finally:
+                self._decl_busy = False
+            if not agreed:
+                return False
+        del items[index]
+        if not items:
+            self.macro.data.pop(key, None)      # 빈 목록은 파일에 남기지 않는다
+        self.decl_selection = None
+        self._decl_changed()
+        self.build_properties()
+        if callers:
+            self._apply_to_callers(callers, key, name, None)
+        self.status.set(u"%s 삭제: %s" % (label, name))
+        return True
+
+    def rename_decl(self, key, index, new):
+        """선언의 이름을 바꾸고 그 이름을 쓰는 자리를 함께 고친다. 됐으면 True."""
+        items = self._decl_items(key, index)
+        if items is None:
+            return False
+        if self._decl_busy:
+            return True             # 확인 창이 떠 있는 동안 다시 들어온 것
+        decl = items[index]
+        label = graph_model.DECL_LABELS[key]
+        old = decl.get("name") or u""
+        new = (new or u"").strip()
+        if new == old:
+            return True
+
+        problem = None
+        if not new:
+            problem = u"이름을 비울 수 없습니다."
+        elif re.search(r"\s", new) or new.startswith(u"$"):
+            problem = u"이름에는 빈칸을 쓸 수 없고 $ 로 시작할 수 없습니다."
+        else:
+            trial = copy.deepcopy(self.macro.data)
+            trial[key][index]["name"] = new
+            if graph_model.decl_names(trial, key).count(new) > 1:
+                problem = u"같은 이름의 %s 이(가) 이미 있습니다: %s" % (label, new)
+            elif new in graph_model.loop_params(trial):
+                problem = u"'%s' 는 반복 노드가 만드는 값의 이름입니다. " \
+                          u"다른 이름을 쓰세요." % new
+            else:
+                clashes = [line for line in graph_model.validate_names(
+                    trial, self._family_data()) if (u"'%s'" % new) in line]
+                if clashes:
+                    problem = u"\n".join(clashes)
+
+        shared = bool(old) and \
+            graph_model.decl_names(self.macro.data, key).count(old) > 1
+        callers = [] if (problem or shared) else self._decl_callers(key, old)
+        self._decl_busy = True
+        try:
+            if problem:
+                messagebox.showerror(u"%s 이름" % label, problem, parent=self.root)
+                return False
+            if callers and not messagebox.askyesno(
+                    u"%s 이름 변경" % label,
+                    u"%s '%s' 을(를) '%s' (으)로 바꿉니다." % (label, old, new)
+                    + self._caller_notice(callers, u"넘기는 값의 이름을 바꿉니다"),
+                    parent=self.root):
+                return False
+        finally:
+            self._decl_busy = False
+
+        decl["name"] = new
+        inside = 0
+        if old and not shared:
+            inside = graph_model.rename_uses(self.macro.data, old, new)
+        self._decl_changed()
+        if callers:
+            self._apply_to_callers(callers, key, old, new)
+        self.status.set(u"%s 이름 변경: %s → %s (이 매크로 안 %d군데)"
+                        % (label, old or u"(없음)", new, inside))
+        return True
+
+    def set_decl_type(self, key, index, ptype):
+        items = self._decl_items(key, index)
+        if items is None or ptype not in graph_model.PARAM_TYPES:
+            return False
+        decl = items[index]
+        if decl.get("type") == ptype:
+            return True
+        decl["type"] = ptype
+        if "default" in decl:
+            try:
+                decl["default"] = graph_model.coerce_param(
+                    decl["default"], ptype, u"기본값")
+            except graph_model.ParamError:
+                del decl["default"]
+                self.status.set(u"기본값이 새 타입과 맞지 않아 비웠습니다")
+        self._decl_changed()
+        return True
+
+    def set_decl_default(self, key, index, text):
+        """기본값 칸의 글자를 넣는다. 비우면 기본값을 없앤다. 됐으면 True."""
+        items = self._decl_items(key, index)
+        if items is None:
+            return False
+        if self._decl_busy:
+            return True
+        decl = items[index]
+        text = (text or u"").strip()
+        if text == u"":
+            if "default" not in decl:
+                return True
+            del decl["default"]
+        else:
+            try:
+                value = graph_model.coerce_param(text, decl.get("type"), u"기본값")
+            except graph_model.ParamError as exc:
+                self._decl_busy = True
+                try:
+                    messagebox.showerror(u"기본값", u"%s" % exc, parent=self.root)
+                finally:
+                    self._decl_busy = False
+                return False
+            if "default" in decl and decl["default"] == value \
+                    and type(decl["default"]) is type(value):
+                return True
+            decl["default"] = value
+        self._decl_changed()
+        return True
+
+    def set_decl_note(self, key, index, text):
+        items = self._decl_items(key, index)
+        if items is None:
+            return False
+        decl = items[index]
+        text = (text or u"").strip()
+        if text == (decl.get("note") or u""):
+            return True
+        if text:
+            decl["note"] = text
+        else:
+            decl.pop("note", None)
+        self._decl_changed()
+        return True
+
+    def _build_decl_properties(self, key, index, decl):
+        """속성 패널에 선언 하나를 고치는 칸을 짓는다 (UE 의 Details)."""
+        label = graph_model.DECL_LABELS[key]
+        header = ttk.Frame(self.prop_frame, padding=(10, 10, 10, 4))
+        header.pack(fill="x")
+        ttk.Label(header, text=label, font=("", 11, "bold")).pack(anchor="w")
+        ttk.Label(header, text=varpanel.SECTION_HINTS.get(key, u""),
+                  style="Dim.TLabel").pack(anchor="w")
+
+        body = ttk.Frame(self.prop_frame, padding=(10, 0, 10, 10))
+        body.pack(fill="x")
+        body.columnconfigure(1, weight=1)
+
+        def caption(row, text):
+            ttk.Label(body, text=text, width=8).grid(row=row, column=0,
+                                                     sticky="w", pady=3)
+
+        def hint(row, text):
+            ttk.Label(body, text=text, style="Dim.TLabel", wraplength=230,
+                      justify="left").grid(row=row, column=1, sticky="w")
+
+        def typed(row, value, commit):
+            """글자를 치는 칸. commit(글자) 가 거절하면 예전 값으로 되돌린다."""
+            var = tk.StringVar(value=value())
+            entry = ttk.Entry(body, textvariable=var)
+            entry.grid(row=row, column=1, sticky="ew", pady=3)
+
+            def push():
+                if not commit(var.get()):
+                    var.set(value())
+            go = self._watch_field(entry, var.get, push)
+            entry.bind("<FocusOut>", go)
+            entry.bind("<Return>", go)
+            return entry, var
+
+        caption(0, u"이름")
+        name_entry, _name_var = typed(
+            0, lambda: decl.get("name") or u"",
+            lambda text: self.rename_decl(key, index, text))
+        hint(1, u"이름을 바꾸면 이 값을 쓰는 자리도 함께 고칩니다.")
+
+        caption(2, u"타입")
+        type_keys = list(graph_model.PARAM_TYPES)
+        combo = ttk.Combobox(
+            body, state="readonly", width=12,
+            values=[graph_model.PARAM_TYPE_LABELS[t] for t in type_keys])
+        if decl.get("type") in type_keys:
+            combo.current(type_keys.index(decl.get("type")))
+        combo.grid(row=2, column=1, sticky="w", pady=3)
+
+        def default_text():
+            return self._value_to_text(decl["default"]) \
+                if "default" in decl else u""
+
+        caption(3, u"기본값")
+        default_entry, default_var = typed(
+            3, default_text,
+            lambda text: self.set_decl_default(key, index, text))
+        hint(4, u"비워 두면 호출할 때 반드시 값을 넘겨야 합니다. "
+                u"참/거짓은 true 또는 false 로 적습니다.")
+
+        def retype(_event=None):
+            self.set_decl_type(key, index, type_keys[combo.current()])
+            default_var.set(default_text())
+        combo.bind("<<ComboboxSelected>>", retype)
+
+        caption(5, u"설명")
+        note_entry, _note_var = typed(
+            5, lambda: decl.get("note") or u"",
+            lambda text: self.set_decl_note(key, index, text))
+        hint(6, u"이 값이 무엇인지 적어 두는 메모입니다. 실행에는 쓰이지 않습니다.")
+
+        self.decl_widgets = {"name": name_entry, "type": combo,
+                             "default": default_entry, "note": note_entry,
+                             "retype": retype}
 
     def edit_settings(self):
         dialog = tk.Toplevel(self.root)
@@ -4232,7 +4635,6 @@ class MacroEditorApp(object):
         dialog.transient(self.root)
         dialog.grab_set()
         # 이 창이 고칠 수 있는 항목만 떠 둔다. [취소] 하면 이것으로 되돌린다.
-        # (매개변수 칸은 치는 대로 데이터에 들어간다.)
         data = self.macro.data
         kept = dict((key, copy.deepcopy(data[key])) for key in _SETTINGS_KEYS
                     if key in data)
@@ -4298,10 +4700,20 @@ class MacroEditorApp(object):
         ttk.Button(region_row, text=u"드래그", command=pick).pack(side="left", padx=4)
 
         row += 1
-        param_box = ttk.LabelFrame(frame, text=u"매개변수 (이 매크로를 호출할 때 넘길 값)",
+        # 입력 선언은 예전에 이 창에서 고쳤다. 지금은 변수 패널이 맡는다.
+        # 패널이 숨겨져 있어도 여기서 찾아갈 수 있게 버튼을 남긴다.
+        param_box = ttk.LabelFrame(frame, text=u"입력 (이 매크로를 호출할 때 받는 값)",
                                    padding=6)
         param_box.grid(row=row, column=0, columnspan=2, sticky="we", pady=(10, 0))
-        self._build_param_editor(param_box, dialog)
+        count = len(graph_model.declared_params(data))
+        ttk.Label(param_box,
+                  text=(u"입력 %d개가 선언돼 있습니다. " % count if count
+                        else u"선언된 입력이 없습니다. ")
+                  + u"[변수] 패널에서 고칩니다.",
+                  style="Dim.TLabel").pack(side="left")
+        ttk.Button(param_box, text=u"변수 패널 열기",
+                   command=lambda: self.show_panel("variables")).pack(
+                       side="right")
 
         row += 1
         scale_box = ttk.LabelFrame(frame, text=u"해상도 대응", padding=6)
@@ -4316,7 +4728,7 @@ class MacroEditorApp(object):
             dialog.destroy()
             if changed:
                 self.mark_dirty()
-                self.build_properties()     # 좌표 기준 칸과 매개변수 목록이 달라진다
+                self.build_properties()     # 좌표 기준 칸이 달라진다
                 self._sync_view_title()
 
         def cancel():
@@ -4353,7 +4765,7 @@ class MacroEditorApp(object):
                     return
             problems = graph_model.validate_params(data)
             if problems:
-                messagebox.showerror(u"매개변수", u"\n".join(problems), parent=dialog)
+                messagebox.showerror(u"입력", u"\n".join(problems), parent=dialog)
                 return
 
             data["name"] = name_var.get()

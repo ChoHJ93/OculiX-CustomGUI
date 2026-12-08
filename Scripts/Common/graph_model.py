@@ -207,7 +207,7 @@ def resolve_args(args, scope):
     return out, problems
 
 
-def coerce_param(value, ptype, where=u"매개변수"):
+def coerce_param(value, ptype, where=u"값"):
     """값을 선언된 타입으로 바꾼다. 못 바꾸면 ParamError.
 
     조용히 넘기지 않는 이유: 문자열 "3" 과 숫자 3 이 섞이면 비교 조건이
@@ -253,7 +253,7 @@ def validate_params(macro):
     problems = []
     seen = set()
     for index, param in enumerate(declared_params(macro)):
-        where = u"매개변수 %d번" % (index + 1)
+        where = u"입력 %d번" % (index + 1)
         if not isinstance(param, dict):
             problems.append(u"%s: 형식이 잘못됐습니다: %r" % (where, param))
             continue
@@ -261,7 +261,7 @@ def validate_params(macro):
         if not name or not isinstance(name, _TEXT_TYPES):
             problems.append(u"%s: 이름이 필요합니다" % where)
             continue
-        where = u"매개변수 '%s'" % name
+        where = u"입력 '%s'" % name
         if name in seen:
             problems.append(u"%s: 이름이 중복됩니다" % where)
         seen.add(name)
@@ -302,7 +302,7 @@ def bind_params(macro, args, allow_refs=False):
             continue
         known.add(name)
         ptype = param.get("type")
-        where = u"매개변수 '%s'" % name
+        where = u"입력 '%s'" % name
         if name in args:
             raw = args[name]
             if is_param_ref(raw):
@@ -1044,6 +1044,7 @@ def secret_names(macro, family=None):
 #                      (변수·입력·지역 변수)
 #   rename_call_io     호출하는 쪽 - 호출 노드가 넘기는 입력 / 받는 출력
 #   rename_output_uses 출력을 선언한 매크로의 돌려주기 노드
+#   drop_call_io       호출하는 쪽 - 지워진 입력 / 출력에 걸려 있던 것 치우기
 
 def rename_decl(macro, key, old, new):
     count = 0
@@ -1141,6 +1142,48 @@ def rename_output_uses(macro, old, new):
                 link["in"] = new
                 count += 1
     return count
+
+
+def drop_call_io(macro, is_target, key, name):
+    """호출하는 쪽에서, 지워진 입력/출력에 걸려 있던 것을 치운다. 치운 개수.
+
+    key 가 PARAMS 면 넘기던 값(args)과 그 입력에 꽂힌 값 선, OUTPUTS 면 받던
+    자리(into)와 그 출력에서 나가는 값 선.
+    """
+    count = 0
+    if not isinstance(macro, dict):
+        return 0
+    for node in macro.get("nodes") or []:
+        if not isinstance(node, dict) or node.get("type") != "call"                 or not is_target(node.get("macro")):
+            continue
+        field = "args" if key == PARAMS else "into"
+        holder = node.get(field)
+        if isinstance(holder, dict) and name in holder:
+            del holder[name]
+            count += 1
+            if not holder and field == "into":
+                del node[field]
+        links = macro.get(DATA_LINKS)
+        if not isinstance(links, list):
+            continue
+        if key == PARAMS:
+            keep = [l for l in links if not (isinstance(l, dict)
+                    and l.get("to") == node.get("id") and l.get("in") == name)]
+        else:
+            keep = [l for l in links if not (isinstance(l, dict)
+                    and l.get("from") == node.get("id") and l.get("out") == name)]
+        count += len(links) - len(keep)
+        if keep:
+            links[:] = keep
+        else:
+            del macro[DATA_LINKS]
+    return count
+
+
+def call_io_uses(macro, is_target, key, name):
+    """`drop_call_io` / `rename_call_io` 가 건드릴 자리의 수 (고치지 않는다)."""
+    import copy
+    return drop_call_io(copy.deepcopy(macro), is_target, key, name)
 
 
 # 엔진의 Engine.evaluate() 가 실제로 처리하는 조건 종류. 편집기의
@@ -1639,7 +1682,7 @@ class Graph(object):
                 if spec and spec.get("param") in set(param_names(self.data)):
                     # 같은 이름이면 반복이 도는 동안 선언된 매개변수가 가려진다.
                     errors.append(
-                        u"노드 %s: 반복 변수 '%s' 가 선언된 매개변수와 이름이 "
+                        u"노드 %s: 반복 변수 '%s' 가 선언된 입력과 이름이 "
                         u"같습니다. 다른 이름을 쓰세요"
                         % (node.get("id"), spec.get("param")))
             if node.get("type") == "if" and not node.get("condition"):
@@ -1673,10 +1716,10 @@ class Graph(object):
                 where = u"노드 %s" % node.get("id")
                 name = cond.get("param")
                 if not name:
-                    errors.append(u"%s: 비교할 매개변수를 골라야 합니다" % where)
+                    errors.append(u"%s: 비교할 값을 골라야 합니다" % where)
                 elif name not in known:
                     errors.append(
-                        u"%s: '%s' 는 이 매크로에 선언되지 않은 매개변수입니다"
+                        u"%s: '%s' 는 이 매크로에 선언되지 않은 이름입니다"
                         % (where, name))
                 if cond.get("op") not in PARAM_OPS:
                     errors.append(u"%s: 비교 방법이 잘못됐습니다 (%r)"
@@ -2036,7 +2079,7 @@ def validate_watch(macro, cautions=None):
         elif ctype == "paramCompare":
             # 감시는 호출 노드 없이 엔진이 직접 확인한다. 값을 넘겨줄 쪽이
             # 없으니 매개변수 비교는 늘 기본값끼리 비교하게 된다.
-            problems.append(u"감시 조건에는 매개변수 비교를 쓸 수 없습니다")
+            problems.append(u"감시 조건에는 값 비교를 쓸 수 없습니다")
         elif ctype in ("imageExists", "imageMissing") and not sub.get("image"):
             problems.append(u"감시 조건에 이미지가 필요합니다")
         elif ctype in ("textExists", "textMissing") and not sub.get("text"):

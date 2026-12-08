@@ -993,6 +993,19 @@ check("출력을 선언한 쪽: 돌려주기 노드의 값과 값 선",
       graph_model.rename_output_uses(_o, "found", "ok") == 2
       and _o["nodes"][1]["values"] == {"ok": True}
       and _o["dataLinks"][0]["in"] == "ok")
+# 지울 때: 호출하는 쪽에 걸려 있던 것을 치운다 (위에서 index / ok 로 바뀌어 있다)
+check("치울 자리를 세기만 하고 고치지 않는다",
+      graph_model.call_io_uses(_c, _is_t, "params", "index") == 2
+      and _c["nodes"][0]["args"] == {"index": 1})
+check("지워진 입력: 넘기던 값과 값 선을 치운다",
+      graph_model.drop_call_io(_c, _is_t, "params", "index") == 2
+      and _c["nodes"][0]["args"] == {} and len(_c["dataLinks"]) == 1
+      and _c["nodes"][1]["args"] == {"slot": 2})
+check("지워진 출력: 받던 자리와 값 선을 치우고 빈 목록을 남기지 않는다",
+      graph_model.drop_call_io(_c, _is_t, "outputs", "ok") == 2
+      and "into" not in _c["nodes"][0] and "dataLinks" not in _c)
+check("없는 이름은 아무것도 건드리지 않는다",
+      graph_model.drop_call_io(_c, _is_t, "params", "nope") == 0)
 
 
 # --------------------------------------------------------------- 결과

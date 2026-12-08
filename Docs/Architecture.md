@@ -87,6 +87,7 @@
 | `settings.py` / `theme.py` | `layout.json` 개인 설정 (`OCULIX_EDITOR_SETTINGS` 로 다른 파일 지정 가능) / 다크 테마 |
 | `paths.py` | 프로젝트 루트(파일 위치에서 계산)와 Java·OculiX JAR 찾기. **경로 상수는 여기에만 있다.** tkinter 비의존 |
 | `envcheck.py` | 실행 환경 점검 (`run_checks`: Python, Java, JAR, 프로젝트 파일, 화면보호기, 권한)과 점검 창 (`show`). 읽기만 한다 |
+| `varpanel.py` | 변수 패널 (`VariablePanel`). 선언을 구역별 줄로 **보여 주고 고르기만** 한다 (`SECTIONS` 에 구역을 더한다). 고치는 일은 `macro_editor` 의 `add_decl` / `remove_decl` / `move_decl` / `rename_decl` / `set_decl_*` 가 한다 — 이름을 바꾸거나 지울 때 호출하는 다른 파일을 찾고(`_decl_callers`), 묻고, 사본을 남기고 고치는(`_apply_to_callers`) 절차가 거기 있다. 고칠 자리를 찾고 바꾸는 규칙은 `graph_model` 의 `rename_uses` / `rename_call_io` / `drop_call_io`. 고른 선언은 `app.decl_selection` (구역, 번호)이고, 있으면 `build_properties` 가 노드 대신 `_build_decl_properties` 를 짓는다. 노드를 고르면 풀린다 |
 | `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`). tkinter 비의존 |
 | `widgets.py` | 공용 위젯: `Tooltip`/`tip`, `MenuBar`(다크 메뉴 막대), `SearchPalette`+`filter_items`, `dark_titlebar` |
 | `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` `datatest.py` | 테스트. 9절 참조 |

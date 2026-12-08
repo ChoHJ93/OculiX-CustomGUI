@@ -1639,8 +1639,9 @@ section("패널 도킹")
 import docking
 
 check("도킹 매니저 생성", app.dock is not None)
-check("패널 6개 등록", sorted(app.dock.panels.keys()) ==
-      ["graph", "library", "log", "project", "properties", "submacros"],
+check("패널 7개 등록", sorted(app.dock.panels.keys()) ==
+      ["graph", "library", "log", "project", "properties", "submacros",
+       "variables"],
       u"%r" % (sorted(app.dock.panels.keys()),))
 check("기본 배치 - 그래프는 가운데", app.dock.area_of("graph") == "center",
       app.dock.area_of("graph"))
@@ -2161,68 +2162,318 @@ if _dialogs:
     _dlg.destroy()
 app.macro.data["settings"].pop("ocrLanguage", None)
 
-# 매개변수 선언 편집기도 같은 이유로 열어 본다 - 위젯을 만들다 죽는 경로가
-# 가장 흔한 사고다. 여는 것만으로는 부족해서 추가/삭제까지 눌러 본다.
-app.macro.data["params"] = [{"name": "count", "type": "int", "default": 3}]
-_before = list(app.root.winfo_children())
-app.edit_settings()
-_dialogs = [w for w in app.root.winfo_children()
-            if w not in _before and isinstance(w, tk.Toplevel)]
-check(u"매개변수가 선언돼 있어도 설정이 열린다", len(_dialogs) == 1,
-      u"%d개" % len(_dialogs))
-if _dialogs:
-    _dlg = _dialogs[0]
-    _dlg.grab_release()
-    _ptexts = _all_labels(_dlg)
-    # LabelFrame 의 제목은 Label 위젯이 아니라 옵션이라 따로 봐야 한다
-    _frames = []
-    for w in _walk(_dlg):
-        if isinstance(w, ttk_module.LabelFrame):
-            try:
-                _frames.append(w.cget("text"))
-            except Exception:
-                pass
-    check(u"매개변수 편집기 틀이 있다",
-          any(u"매개변수" in t for t in _frames), u"%r" % (_frames,))
-    check(u"이름/타입/기본값 칸이 있다",
-          u"타입" in _ptexts and u"기본값" in _ptexts, u"%r" % (_ptexts,))
+section(u"변수 패널 - 입력")
 
-    _buttons = [w for w in _walk(_dlg) if isinstance(w, ttk_module.Button)]
+# 입력 선언은 예전에 [매크로 설정] 창 안에서 고쳤다. 지금은 변수 패널에서
+# 고르고 속성 패널에서 고친다. 이름을 바꾸면 쓰는 자리와 호출하는 매크로까지
+# 따라와야 한다.
+import json as _vp_json
+import glob as _vp_glob
+import copy
 
-    def _button(text):
-        for b in _buttons:
-            try:
-                if text in b.cget("text"):
-                    return b
-            except Exception:
-                pass
-        return None
 
-    _add = _button(u"매개변수 추가")
-    check(u"추가 버튼이 있다", _add is not None)
-    if _add is not None:
-        _add.invoke()
-        root.update_idletasks()
-        check(u"누르면 선언이 하나 늘어난다",
-              len(app.macro.data["params"]) == 2,
-              u"%r" % (app.macro.data["params"],))
-        check(u"이름이 겹치지 않게 붙는다",
-              len(set(graph_model.param_names(app.macro.data))) == 2,
-              u"%r" % (graph_model.param_names(app.macro.data),))
+def _vp_walk(widget):
+    found = [widget]
+    for child in widget.winfo_children():
+        found.extend(_vp_walk(child))
+    return found
 
-        # 새로 그려진 뒤의 삭제 버튼을 다시 찾는다
-        _buttons = [w for w in _walk(_dlg) if isinstance(w, ttk_module.Button)]
-        _del = _button(u"삭제")
-        if _del is not None:
-            _del.invoke()
+_vp_tmp = tempfile.mkdtemp(prefix="varpanel_")
+_vp_macros = os.path.join(_vp_tmp, "Macros")
+_vp_saved_dir = macro_editor.MACROS_DIR
+macro_editor.MACROS_DIR = _vp_macros
+_vp_asked = []
+_vp_errors = []
+_vp_orig_yes = macro_editor.messagebox.askyesno
+_vp_orig_err = macro_editor.messagebox.showerror
+macro_editor.messagebox.askyesno = \
+    lambda title, text=u"", **k: _vp_asked.append((title, text)) or _vp_answer[0]
+macro_editor.messagebox.showerror = \
+    lambda title, text=u"", **k: _vp_errors.append((title, text))
+_vp_answer = [True]
+
+
+def _vp_save(folder, data):
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "macro.json"), "wb") as handle:
+        handle.write(_vp_json.dumps(data, ensure_ascii=False,
+                                    indent=2).encode("utf-8"))
+    return os.path.join(folder, "macro.json")
+
+
+def _vp_load(path):
+    with open(path, "rb") as handle:
+        return _vp_json.loads(handle.read().decode("utf-8"))
+
+
+try:
+    app.macro = model.Macro(graph_model.blank(u"입력 시험"))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+    root.update_idletasks()
+    _vp_plain = copy.deepcopy(app.macro.data)
+
+    check(u"변수 패널이 지어져 있다", app.var_panel is not None
+          and graph_model.PARAMS in app.var_panel.add_buttons)
+    check(u"기본 배치 - 변수 패널은 오른쪽, 속성 위",
+          app.dock.default_layout()["right"] == ["variables", "properties"])
+    _vp_old_layout = {"areas": {"left": ["library", "submacros", "project"],
+                                "center": ["graph"], "right": ["properties"],
+                                "bottom": ["log"]}}
+    _vp_keep_layout = app.dock.get_layout()
+    app.dock.set_layout(_vp_old_layout)
+    check(u"예전 배치 파일에는 변수 패널이 속성 위에 끼워진다",
+          app.dock.layout["right"] == ["variables", "properties"],
+          u"%r" % (app.dock.layout["right"],))
+    app.dock.set_layout(_vp_keep_layout)
+    app.dock.rebuild()
+    root.update_idletasks()
+
+    check(u"고른 것이 없으면 이동·삭제 버튼이 꺼져 있다",
+          app.var_panel.delete_button.instate(["disabled"]))
+    app.var_panel.add_buttons[graph_model.PARAMS].invoke()
+    root.update_idletasks()
+    check(u"[+ 추가] 가 입력을 하나 만든다",
+          app.macro.data.get("params") == [{"name": "input1", "type": "string"}],
+          u"%r" % (app.macro.data.get("params"),))
+    check(u"추가는 수정으로 기록된다", app.macro.dirty)
+    check(u"추가한 줄이 골라진다", app.decl_selection == ("params", 0)
+          and app.var_panel.delete_button.instate(["!disabled"]))
+    check(u"줄에 타입 이름이 글자로 보인다",
+          app.var_panel.rows[("params", 0)].texts[:2] == (u"문자열", u"input1"),
+          u"%r" % (app.var_panel.rows[("params", 0)].texts,))
+    check(u"줄에 타입 색이 칠해진다",
+          app.var_panel.rows[("params", 0)].swatch.cget("bg")
+          == graph_model.data_type_color("string"))
+    _vp_labels = _all_labels(app.prop_frame)
+    check(u"속성 패널이 선언을 고치는 칸으로 바뀐다",
+          u"입력" in _vp_labels and u"타입" in _vp_labels
+          and u"기본값" in _vp_labels and u"설명" in _vp_labels,
+          u"%r" % (_vp_labels,))
+
+    # 타입과 기본값
+    _vp_w = app.decl_widgets
+    _vp_w["type"].current(0)            # 정수
+    _vp_w["retype"]()
+    check(u"타입을 바꾼다", app.macro.data["params"][0]["type"] == "int")
+    _vp_w["default"].insert(0, "abc")
+    del _vp_errors[:]
+    app.flush_property_edits()
+    check(u"타입에 안 맞는 기본값은 알리고 받지 않는다",
+          len(_vp_errors) == 1 and "default" not in app.macro.data["params"][0]
+          and _vp_w["default"].get() == u"", u"%r" % (_vp_errors,))
+    _vp_w["default"].insert(0, "3")
+    app.flush_property_edits()
+    check(u"기본값이 선언 타입으로 들어간다",
+          app.macro.data["params"][0].get("default") == 3
+          and type(app.macro.data["params"][0]["default"]) is int)
+    _vp_w["note"].insert(0, u"몇 번 할지")
+    app.flush_property_edits()
+    check(u"설명이 들어간다", app.macro.data["params"][0].get("note") == u"몇 번 할지")
+    root.update_idletasks()
+    check(u"줄에 기본값이 보인다",
+          app.var_panel.rows[("params", 0)].texts == (u"정수", u"input1", u"3"),
+          u"%r" % (app.var_panel.rows[("params", 0)].texts,))
+
+    # 이름 바꾸기 - 이 매크로 안에서 쓰는 자리
+    _vp_if = app.graph.add_node({"type": "if"}, 0, 0)
+    _vp_if["condition"] = {"type": "paramCompare", "param": "input1",
+                           "op": ">=", "value": 2}
+    _vp_w = app.decl_widgets
+    _vp_w["name"].delete(0, "end")
+    _vp_w["name"].insert(0, "count")
+    app.flush_property_edits()
+    check(u"이름을 바꾸면 선언이 바뀐다",
+          app.macro.data["params"][0]["name"] == "count")
+    check(u"그 이름을 쓰는 조건도 따라 바뀐다",
+          _vp_if["condition"]["param"] == "count", u"%r" % (_vp_if,))
+    check(u"저장 전 매크로는 호출자를 찾지 않는다 (묻지 않는다)", not _vp_asked)
+
+    app.add_decl(graph_model.PARAMS)
+    check(u"새 이름은 겹치지 않게 붙는다",
+          graph_model.param_names(app.macro.data) == ["count", "input1"],
+          u"%r" % (graph_model.param_names(app.macro.data),))
+    del _vp_errors[:]
+    check(u"같은 이름으로는 바꿀 수 없다",
+          app.rename_decl("params", 1, "count") is False and len(_vp_errors) == 1
+          and app.macro.data["params"][1]["name"] == "input1", u"%r" % (_vp_errors,))
+    del _vp_errors[:]
+    check(u"빈칸이 든 이름은 받지 않는다",
+          app.rename_decl("params", 1, "a b") is False and len(_vp_errors) == 1)
+    _vp_w = app.decl_widgets
+    _vp_w["name"].delete(0, "end")
+    del _vp_errors[:]
+    app.flush_property_edits()
+    check(u"이름을 비우면 알리고 예전 이름으로 되돌린다",
+          len(_vp_errors) == 1 and _vp_w["name"].get() == "input1"
+          and app.macro.data["params"][1]["name"] == "input1")
+
+    # 순서
+    check(u"위로 옮긴다", app.move_decl("params", 1, -1)
+          and graph_model.param_names(app.macro.data) == ["input1", "count"]
+          and app.decl_selection == ("params", 0))
+    check(u"끝에서는 더 옮겨지지 않는다", app.move_decl("params", 0, -1) is False)
+    app.var_panel.down_button.invoke()
+    check(u"[아래로] 버튼", graph_model.param_names(app.macro.data)
+          == ["count", "input1"] and app.decl_selection == ("params", 1))
+
+    # 노드를 고르면 선언 선택이 풀린다
+    app.on_node_selected(_vp_if["id"])
+    check(u"노드를 고르면 속성 패널은 노드로 돌아간다",
+          app.decl_selection is None
+          and u"타입" not in _all_labels(app.prop_frame))
+
+    # 삭제
+    del _vp_asked[:]
+    app.select_decl("params", 1)
+    app.var_panel.delete_button.invoke()
+    check(u"안 쓰는 입력은 묻지 않고 지운다 (실행 취소로 되돌릴 수 있다)",
+          graph_model.param_names(app.macro.data) == ["count"] and not _vp_asked)
+    _vp_answer[0] = False
+    check(u"쓰는 입력은 묻고, 아니오면 그대로 둔다",
+          app.remove_decl("params", 0) is False and len(_vp_asked) == 1
+          and u"1군데" in _vp_asked[0][1]
+          and graph_model.param_names(app.macro.data) == ["count"],
+          u"%r" % (_vp_asked,))
+    _vp_answer[0] = True
+    app.remove_decl("params", 0)
+    check(u"마지막 입력을 지우면 빈 목록을 남기지 않는다",
+          "params" not in app.macro.data, u"%r" % (app.macro.data.get("params"),))
+
+    # 실행 취소
+    app.graph.remove_node(_vp_if["id"])
+    app.macro.data.pop("params", None)
+    app._sync_history_owner()
+    app.history.reset(app.macro.data)
+    app.add_decl(graph_model.PARAMS)
+    app._commit_history()
+    check(u"추가를 실행 취소하면 선언이 사라진다",
+          app.undo() and "params" not in app.macro.data,
+          u"%r" % (app.macro.data.get("params"),))
+    check(u"다시 실행하면 돌아오고 보던 선언이 그대로 보인다",
+          app.redo() and graph_model.param_names(app.macro.data) == ["input1"])
+
+    # 메뉴 - 패널이 숨겨져 있어도 보이게 한다
+    app.macro.data.pop("params", None)
+    app.dock.hide_panel("variables")
+    root.update_idletasks()
+    app.add_decl(graph_model.PARAMS)
+    root.update_idletasks()
+    check(u"입력을 추가하면 숨겨 둔 변수 패널이 다시 보인다",
+          not app.dock.is_hidden("variables") and app.var_panel is not None
+          and ("params", 0) in app.var_panel.rows)
+    app.macro.data.pop("params", None)
+
+    # 손대지 않은 매크로는 저장해도 그대로다
+    app.macro = model.Macro(copy.deepcopy(_vp_plain))
+    app.current_path = None
+    app.apply_mode()
+    app.select_decl(None)
+    check(u"열고 고르기만 해서는 매크로가 바뀌지 않는다",
+          app.macro.data == _vp_plain and not app.macro.dirty)
+
+    # --- 호출하는 매크로까지 고치기 (파일)
+    _vp_target = _vp_save(os.path.join(_vp_macros, "Target"), dict(
+        graph_model.blank(u"Target"),
+        params=[{"name": "slot", "type": "int", "default": 1},
+                {"name": "who", "type": "string", "default": u"a"}]))
+    _vp_caller = _vp_save(os.path.join(_vp_macros, "Caller"), dict(
+        graph_model.blank(u"Caller"),
+        nodes=[{"id": "n1", "type": "call", "macro": "Target",
+                "args": {"slot": 3, "who": u"b"}, "x": 0, "y": 0},
+               {"id": "n2", "type": "call", "macro": "Other",
+                "args": {"slot": 9}, "x": 0, "y": 100}],
+        entry="n1", links=[]))
+    _vp_other = _vp_save(os.path.join(_vp_macros, "Other"), dict(
+        graph_model.blank(u"Other"),
+        params=[{"name": "slot", "type": "int", "default": 1}]))
+    _vp_other_raw = open(_vp_other, "rb").read()
+
+    app.macro = model.Macro.load(_vp_target)
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    check(u"연 매크로의 입력이 패널에 보인다",
+          sorted(app.var_panel.rows) == [("params", 0), ("params", 1)])
+
+    del _vp_asked[:]
+    _vp_answer[0] = False
+    check(u"호출자가 있으면 몇 군데인지 묻고, 아니오면 아무것도 안 바꾼다",
+          app.rename_decl("params", 0, "position") is False
+          and len(_vp_asked) == 1 and u"1개(1군데)" in _vp_asked[0][1]
+          and u"실행 취소" in _vp_asked[0][1]
+          and app.macro.data["params"][0]["name"] == "slot"
+          and _vp_load(_vp_caller)["nodes"][0]["args"] == {"slot": 3, "who": u"b"},
+          u"%r" % (_vp_asked,))
+    _vp_answer[0] = True
+    check(u"예면 이름이 바뀐다", app.rename_decl("params", 0, "position") is True)
+    _vp_after = _vp_load(_vp_caller)
+    check(u"호출하는 매크로의 넘기는 값 이름이 바뀐다",
+          _vp_after["nodes"][0]["args"] == {"position": 3, "who": u"b"},
+          u"%r" % (_vp_after["nodes"][0],))
+    check(u"다른 매크로를 부르는 노드는 건드리지 않는다",
+          _vp_after["nodes"][1]["args"] == {"slot": 9}
+          and open(_vp_other, "rb").read() == _vp_other_raw)
+    check(u"열린 매크로도 함께 저장된다",
+          not app.macro.dirty
+          and _vp_load(_vp_target)["params"][0]["name"] == "position")
+    _vp_baks = _vp_glob.glob(os.path.join(_vp_macros, "Caller", u"macro.json.bak-*"))
+    check(u"고치기 전 사본이 남는다",
+          len(_vp_baks) == 1
+          and _vp_load(_vp_baks[0])["nodes"][0]["args"] == {"slot": 3, "who": u"b"},
+          u"%r" % (_vp_baks,))
+    check(u"사본은 매크로 목록에 끼지 않는다",
+          sorted(r for r, _n, _p in graph_model.list_macros(
+              _vp_macros, include_subs=True)) == ["Caller", "Other", "Target"])
+
+    del _vp_asked[:]
+    check(u"입력을 지우면 호출자가 넘기던 값도 지운다",
+          app.remove_decl("params", 1) is True and len(_vp_asked) == 1
+          and _vp_load(_vp_caller)["nodes"][0]["args"] == {"position": 3}
+          and graph_model.param_names(_vp_load(_vp_target)) == ["position"],
+          u"%r" % (_vp_load(_vp_caller)["nodes"][0],))
+
+    # --- 매크로 설정 창: 입력 칸 자리에는 패널을 여는 버튼이 있다
+    app.dock.hide_panel("variables")
+    root.update_idletasks()
+    _vp_before = list(app.root.winfo_children())
+    app.edit_settings()
+    _vp_dialogs = [w for w in app.root.winfo_children()
+                   if w not in _vp_before and isinstance(w, tk.Toplevel)]
+    check(u"입력이 선언돼 있어도 설정이 열린다", len(_vp_dialogs) == 1)
+    if _vp_dialogs:
+        _vp_dlg = _vp_dialogs[0]
+        _vp_dlg.grab_release()
+        _vp_texts = _all_labels(_vp_dlg)
+        check(u"설정 창이 입력 개수와 고치는 곳을 알려 준다",
+              any(u"입력 1개" in t and u"변수" in t for t in _vp_texts),
+              u"%r" % (_vp_texts,))
+        check(u"설정 창에 '매개변수' 라는 말이 없다",
+              not any(u"매개변수" in t for t in _vp_texts))
+        _vp_open = [w for w in _vp_walk(_vp_dlg)
+                    if isinstance(w, ttk_module.Button)
+                    and u"변수 패널 열기" in w.cget("text")]
+        check(u"[변수 패널 열기] 버튼이 있다", len(_vp_open) == 1)
+        if _vp_open:
+            _vp_open[0].invoke()
             root.update_idletasks()
-            check(u"삭제 버튼이 선언을 지운다",
-                  len(app.macro.data["params"]) == 1,
-                  u"%r" % (app.macro.data["params"],))
-        else:
-            check(u"삭제 버튼이 선언을 지운다", False, u"삭제 버튼을 못 찾음")
-    _dlg.destroy()
-app.macro.data.pop("params", None)
+            check(u"누르면 숨겨 둔 변수 패널이 보인다",
+                  not app.dock.is_hidden("variables"))
+        _vp_dlg.cancel_changes()
+    check(u"설정을 취소하면 입력은 그대로다",
+          graph_model.param_names(app.macro.data) == ["position"]
+          and not app.macro.dirty)
+finally:
+    macro_editor.messagebox.askyesno = _vp_orig_yes
+    macro_editor.messagebox.showerror = _vp_orig_err
+    macro_editor.MACROS_DIR = _vp_saved_dir
+    shutil.rmtree(_vp_tmp, ignore_errors=True)
+    app.macro = model.Macro(graph_model.blank(u"입력 시험 끝"))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+
 
 section(u"반복 - 횟수와 조건은 한쪽만")
 
@@ -4434,12 +4685,8 @@ try:
 
     _dlg = _dc_open(app.edit_settings)
     check(u"대화상자가 떠 있는 동안은 수정으로 치지 않는다", app._quiet_edits == 1)
-    _dc_button(_dlg, u"매개변수 추가").invoke()
-    root.update_idletasks()
-    check(u"고치는 동안에는 값이 들어가 있다",
-          len(app.macro.data.get("params") or []) == 1 and not app.macro.dirty)
     _dlg.cancel_changes()
-    check(u"매크로 설정: 취소하면 매개변수 추가도 되돌린다",
+    check(u"매크로 설정: 취소하면 아무것도 바뀌지 않는다",
           app.macro.data == _dc_before and not app.macro.dirty,
           u"%r" % (app.macro.data.get("params"),))
     check(u"취소 뒤에는 다시 수정을 기록한다",
@@ -4466,10 +4713,7 @@ try:
           _dlg.winfo_exists() and len(_dc_shown) == 1
           and u"기본 정확도" in _dc_shown[0][1] and u"숫자가 아닙니다" in _dc_shown[0][1],
           u"%r" % (_dc_shown,))
-    # 창이 떠 있는 동안에는 매개변수 편집기가 빈 목록을 만들어 둔다 (닫을 때 치운다)
-    check(u"그때 매크로는 반쯤 바뀌지 않는다",
-          dict((k, v) for k, v in app.macro.data.items()
-               if not (k == "params" and v == [])) == _dc_before)
+    check(u"그때 매크로는 반쯤 바뀌지 않는다", app.macro.data == _dc_before)
     _dc_entries[2].delete(0, "end")
     _dc_entries[2].insert(0, "0.8")
     _dlg.apply_changes()
@@ -4483,8 +4727,8 @@ try:
     _dlg = _dc_open(app.edit_settings)
     del _dc_shown[:]
     _dlg.apply_changes()
-    check(u"매크로 설정: 이름이 겹친 매개변수는 확인을 막는다",
-          _dlg.winfo_exists() and len(_dc_shown) == 1 and _dc_shown[0][0] == u"매개변수",
+    check(u"매크로 설정: 이름이 겹친 입력은 확인을 막는다",
+          _dlg.winfo_exists() and len(_dc_shown) == 1 and _dc_shown[0][0] == u"입력",
           u"%r" % (_dc_shown,))
     _dlg.destroy()
     check(u"창을 그냥 없애도 수정 기록이 다시 켜진다", app._quiet_edits == 0)

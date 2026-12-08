@@ -108,7 +108,7 @@ class DockManager(object):
         return {
             "left": ["library", "submacros", "project"],
             "center": ["graph"],
-            "right": ["properties"],
+            "right": ["variables", "properties"],
             "bottom": ["log"],
         }
 
@@ -122,6 +122,8 @@ class DockManager(object):
             # 라이브러리 22% / 하위 매크로 34% / 프로젝트 44%. 예전 값(27/20/53)은
             # 하위 매크로 패널이 목록 두 줄만 남고 버튼이 전부 가려졌다.
             ratios["left"] = [0.22, 0.56]
+            # 변수 36% / 속성 64%. 속성 패널은 칸이 많아 넓어야 한다.
+            ratios["right"] = [0.36]
         return ratios
 
     def get_layout(self):
@@ -174,11 +176,18 @@ class DockManager(object):
                     clean[area].append(key)
                     placed.add(key)
         # 저장본에 없던 패널은 기본 위치로
+        # (새로 생긴 패널이 여기 해당한다. 기본 배치에서 바로 아래 있던 패널이
+        # 같은 영역에 있으면 그 위에 끼운다 - 맨 아래에 붙이면 자리가 달라진다.)
         defaults = self.default_layout()
         for area in AREAS:
-            for key in defaults[area]:
+            order = defaults[area]
+            for position, key in enumerate(order):
                 if key in self.panels and key not in placed:
-                    clean[area].append(key)
+                    below = [k for k in order[position + 1:] if k in clean[area]]
+                    if below:
+                        clean[area].insert(clean[area].index(below[0]), key)
+                    else:
+                        clean[area].append(key)
                     placed.add(key)
         self.layout = clean
         self.hidden = []

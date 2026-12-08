@@ -322,7 +322,7 @@ STEP_TYPES = OrderedDict([
              "help": u"Macros 폴더 기준 이름. 예: OpenMenu 또는 Common/Login. "
                      u"호출된 매크로는 자기 폴더의 이미지와 자기 설정을 쓴다"},
             {"name": "args", "type": "call_args", "label": u"넘길 값",
-             "help": u"호출할 매크로가 선언한 매개변수에 넘길 값. "
+             "help": u"호출할 매크로가 선언한 입력에 넘길 값. "
                      u"칸은 대상 매크로의 선언을 읽어 자동으로 만들어진다"},
         ],
     }),
@@ -393,10 +393,10 @@ CONDITION_TYPES = OrderedDict([
         ],
     }),
     ("paramCompare", {
-        "label": u"매개변수를 비교하면",
+        "label": u"값을 비교하면",
         "fields": [
-            {"name": "param", "type": "param_name", "label": u"매개변수",
-             "help": u"이 매크로가 선언한 매개변수. "
+            {"name": "param", "type": "param_name", "label": u"값",
+             "help": u"이 매크로가 선언한 입력. "
                      u"'매크로 설정'에서 선언한다"},
             {"name": "op", "type": "choice", "label": u"비교",
              "default": "==",
@@ -405,7 +405,7 @@ CONDITION_TYPES = OrderedDict([
                          (">", u"크면 >"), (">=", u"크거나 같으면 >=")],
              "help": u"문자열에는 == 와 != 만 쓰는 것이 안전하다"},
             {"name": "value", "type": "str", "label": u"비교할 값",
-             "help": u"매개변수의 선언 타입으로 바꾼 뒤 비교한다"},
+             "help": u"선언한 타입으로 바꾼 뒤 비교한다"},
         ],
     }),
     ("not", {
@@ -642,7 +642,7 @@ def describe_condition(cond):
     if ctype == "colorMatches":
         return u"색 %s @ %s" % (cond.get("rgb"), cond.get("point"))
     if ctype == "paramCompare":
-        return u"%s %s %s" % (cond.get("param") or u"(매개변수 미지정)",
+        return u"%s %s %s" % (cond.get("param") or u"(값 미지정)",
                               cond.get("op") or u"?",
                               cond.get("value"))
     if ctype == "not":
