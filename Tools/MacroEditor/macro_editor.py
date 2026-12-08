@@ -191,13 +191,22 @@ SHORTCUT_HELP = u"""\
   입력                         이 매크로를 호출할 때 받는 값 (값을 넣을 수 없다)
   출력                         호출한 쪽에 돌려주는 값. [돌려주기] 노드가 값을 정한다
   지역 변수                    이 매크로가 한 번 도는 동안만 쓰는 값
-  변수 줄을 캔버스로 끌기      그 변수에 값을 넣는 노드 만들기 (우클릭 메뉴에도 있다)
+  변수 줄을 캔버스로 끌기      값 읽기 / 값 넣기 노드 만들기 (Ctrl+끌기 = 읽기, Shift+끌기 = 넣기)
+  입력 줄을 캔버스로 끌기      그 입력을 읽는 노드 만들기 (우클릭 메뉴에도 있다)
   하위 매크로를 열었을 때      변수는 보기만. [부모 열기] 로 부모에서 고친다
   줄 클릭                      속성 패널에서 이름 / 타입 / 기본값 / 설명 고치기
   줄 우클릭                    위로 / 아래로 / 삭제
   이름을 바꾸면                이 매크로 안에서 쓰는 자리와 호출하는 매크로도 함께 고친다
   편집 > 변수 / 입력 / 출력 추가  패널이 숨겨져 있어도 보이게 하고 하나 추가
   호출 노드의 출력 줄 더블클릭  그 출력을 받아 둘 변수를 고르는 칸으로
+
+값 선 (값을 노드에서 노드로 넘긴다)
+  값 줄 끝의 색 네모          값 핀. 타입마다 색이 다르다 (왼쪽 = 받는 쪽, 오른쪽 = 내보내는 쪽)
+  값 핀에서 끌기              값 선 긋기. 받을 노드의 값 줄 위에 놓는다
+  타입이 다르면               이어지지 않고 로그에 이유가 나온다 (정수 → 실수만 자동)
+  값 선 클릭 후 Delete        값 선 지우기. 꽂힌 입력 핀을 빈 곳으로 끌어 놓아도 빠진다
+  선이 꽂힌 입력              적어 둔 값 대신 선의 값을 쓴다. 속성 패널에 [선 빼기] 가 나온다
+  값 읽기 노드                실행되지 않는다. 실행 선을 이을 수 없고 값 핀만 있다
 
 검사 결과의 노드 id (예: n12) 를 로그에서 누르면 그 노드로 이동합니다.
 """
@@ -406,6 +415,7 @@ class MacroEditorApp(object):
         self._decl_cache = {}
         self.call_arg_widgets = {}
         self.call_into_widgets = {}
+        self.wired_widgets = {}
         # 0 보다 크면 mark_dirty 가 아무 일도 하지 않는다. 대화상자(매크로 설정,
         # 감시 설정, 조건 편집)가 값을 고치는 동안 올려 둔다. [취소] 하면 고친
         # 것을 되돌리므로, 그 사이의 수정이 수정 표시나 실행 취소 기록에 남으면 안 된다.
@@ -1412,11 +1422,8 @@ class MacroEditorApp(object):
             self.status.set(u"노드 모드에서만 노드를 놓을 수 있습니다")
             return
         if kind == "value":
-            node = self.canvas_view.drop_value_node(ref, event.x_root,
-                                                    event.y_root)
-            if node is not None:
-                self.status.set(u"값 넣기 노드 추가: %s — 속성 패널에서 넣을 값을 "
-                                u"적으세요" % ref)
+            self.drop_value(ref, event.x_root, event.y_root,
+                            getattr(event, "state", 0))
             return
         if self._is_self_reference(ref) and not messagebox.askyesno(
                 u"자기 자신 호출",
@@ -2804,6 +2811,7 @@ class MacroEditorApp(object):
         self.decl_widgets = {}
         self.call_arg_widgets = {}
         self.call_into_widgets = {}
+        self.wired_widgets = {}
         for child in children:
             child.destroy()
 
@@ -2890,6 +2898,8 @@ class MacroEditorApp(object):
 
         ttk.Separator(body, orient="horizontal").pack(fill="x", pady=8)
         for field in schema.COMMON_FIELDS:
+            if graph_model.is_pure(step) and field["name"] != "label":
+                continue        # 실행되지 않는 노드에는 사용/실패 시가 뜻이 없다
             self.build_field(body, field, step)
         self._props_built = (step, self._edit_serial)
 
@@ -3092,6 +3102,10 @@ class MacroEditorApp(object):
             if not names:
                 ttk.Label(row, text=u"(변수 패널에서 먼저 선언)",
                           style="Dim.TLabel").pack(side="left", padx=(6, 0))
+
+        elif ftype == "var_value" and self._wired_notice(
+                row, target, graph_model.VALUE_PIN):
+            pass
 
         elif ftype == "var_value":
             family = self._family_data()
@@ -3405,6 +3419,27 @@ class MacroEditorApp(object):
             entry.bind("<Return>", watched)
         type_combo.bind("<<ComboboxSelected>>", commit)
 
+    def _wired_notice(self, line, node, pin):
+        """그 입력에 값 선이 꽂혀 있으면 값 칸 대신 안내와 [선 빼기] 를 놓는다.
+
+        꽂혀 있으면 True. 선이 있는 동안에는 적어 둔 값이 쓰이지 않으므로
+        칸을 보여 주면 고쳐도 반응이 없는 칸이 된다.
+        """
+        graph = self.graph
+        link = graph.data_source(node.get("id"), pin) if graph is not None \
+            and node.get("id") else None
+        if link is None:
+            return False
+        # 버튼을 먼저 놓는다 - 패널이 좁으면 나중에 놓은 것부터 잘린다
+        button = ttk.Button(
+            line, text=u"선 빼기", width=7,
+            command=lambda: self.canvas_view.disconnect_data(node["id"], pin))
+        button.pack(side="right")
+        ttk.Label(line, text=u"값 선으로 받음 (노드 %s)" % link.get("from"),
+                  style="Dim.TLabel").pack(side="left")
+        self.wired_widgets[pin] = button
+        return True
+
     def _build_call_into(self, parent, row, node, changed):
         """호출한 매크로의 출력을 어느 변수에 받을지 고른다.
 
@@ -3542,6 +3577,8 @@ class MacroEditorApp(object):
             line = ttk.Frame(box)
             line.pack(fill="x", pady=2)
             ttk.Label(line, text=label, width=18).pack(side="left")
+            if self._wired_notice(line, node, out):
+                continue
             var = tk.StringVar(value=self._value_to_text(current[out])
                                if out in current else u"")
             entry = ttk.Combobox(line, textvariable=var, values=scope_refs)
@@ -3620,6 +3657,8 @@ class MacroEditorApp(object):
             line = ttk.Frame(box)
             line.pack(fill="x", pady=2)
             ttk.Label(line, text=label, width=26).pack(side="left")
+            if self._wired_notice(line, node, pname):
+                continue
             var = tk.StringVar(value=self._value_to_text(args.get(pname)))
             # 칸에 값을 적거나, 목록에서 이 매크로의 값($이름)을 고른다
             entry = ttk.Combobox(line, textvariable=var, values=scope_refs)
@@ -5030,6 +5069,62 @@ class MacroEditorApp(object):
         if node is not None:
             self.status.set(u"값 넣기 노드 추가: %s — 속성 패널에서 넣을 값을 "
                             u"적으세요" % name)
+        return node
+
+    def drop_value(self, name, x_root, y_root, state=0, choose=None):
+        """변수 패널에서 끌어온 이름을 캔버스에 놓았다.
+
+        값을 넣을 수 있는 이름(변수·지역 변수)이면 "값 읽기 / 값 넣기" 를 고르게
+        한다. Ctrl 을 누른 채 놓으면 읽기, Shift 면 넣기. 입력처럼 읽기만 되는
+        이름은 묻지 않고 값 읽기 노드가 된다. `choose` 는 테스트가 메뉴 대신
+        답을 주는 자리다 ("read" | "set").
+        """
+        canvas = self._graph_canvas()
+        if canvas is None or not name:
+            return None
+        writable = name in graph_model.writable_types(self.macro.data,
+                                                      self._family_data())
+        if not writable:
+            choose = "read"
+        elif choose is None and state & 0x0004:
+            choose = "read"
+        elif choose is None and state & 0x0001:
+            choose = "set"
+        if choose is None:
+            menu = tk.Menu(self.root, tearoff=0)
+            theme.style_menu(menu)
+            menu.add_command(
+                label=u"값 읽기  (Ctrl+끌기)",
+                command=lambda: self.drop_value(name, x_root, y_root,
+                                                choose="read"))
+            menu.add_command(
+                label=u"값 넣기  (Shift+끌기)",
+                command=lambda: self.drop_value(name, x_root, y_root,
+                                                choose="set"))
+            try:
+                menu.tk_popup(x_root, y_root)
+            finally:
+                menu.grab_release()
+            return None
+        node = canvas.drop_value_node(name, x_root, y_root,
+                                      read=choose == "read")
+        if node is not None and choose == "read":
+            self.status.set(u"값 읽기 노드 추가: %s — 오른쪽 값 핀에서 받을 "
+                            u"노드의 값 줄로 선을 끄세요" % name)
+        elif node is not None:
+            self.status.set(u"값 넣기 노드 추가: %s — 속성 패널에서 넣을 값을 "
+                            u"적으세요" % name)
+        return node
+
+    def add_read_node(self, name):
+        """그 값을 읽는 노드를 캔버스에 더한다 (패널의 우클릭 메뉴)."""
+        canvas = self._graph_canvas()
+        if canvas is None or not name:
+            return None
+        node = canvas.add_value_node(name, read=True)
+        if node is not None:
+            self.status.set(u"값 읽기 노드 추가: %s — 오른쪽 값 핀에서 받을 "
+                            u"노드의 값 줄로 선을 끄세요" % name)
         return node
 
     def begin_value_drag(self, name):

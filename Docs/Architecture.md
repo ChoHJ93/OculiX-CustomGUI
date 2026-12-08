@@ -87,7 +87,7 @@
 | `settings.py` / `theme.py` | `layout.json` 개인 설정 (`OCULIX_EDITOR_SETTINGS` 로 다른 파일 지정 가능) / 다크 테마 |
 | `paths.py` | 프로젝트 루트(파일 위치에서 계산)와 Java·OculiX JAR 찾기. **경로 상수는 여기에만 있다.** tkinter 비의존 |
 | `envcheck.py` | 실행 환경 점검 (`run_checks`: Python, Java, JAR, 프로젝트 파일, 화면보호기, 권한)과 점검 창 (`show`). 읽기만 한다 |
-| `varpanel.py` | 변수 패널 (`VariablePanel`). 선언을 구역별 줄로 **보여 주고 고르기만** 한다 (`SECTIONS` 에 구역을 더한다). 고치는 일은 `macro_editor` 의 `add_decl` / `remove_decl` / `move_decl` / `rename_decl` / `set_decl_*` 가 한다 — 이름을 바꾸거나 지울 때 호출하는 다른 파일을 찾고(`_decl_callers`), 묻고, 사본을 남기고 고치는(`_apply_to_callers`) 절차가 거기 있다. 고칠 자리를 찾고 바꾸는 규칙은 `graph_model` 의 `rename_uses` / `rename_call_io` / `drop_call_io`. 고른 선언은 `app.decl_selection` (구역, 번호)이고, 있으면 `build_properties` 가 노드 대신 `_build_decl_properties` 를 짓는다. 노드를 고르면 풀린다 |
+| `varpanel.py` | 변수 패널 (`VariablePanel`). 선언을 구역별 줄로 **보여 주고 고르기만** 한다 (`SECTIONS` 에 구역을 더한다). 고치는 일은 `macro_editor` 의 `add_decl` / `remove_decl` / `move_decl` / `rename_decl` / `set_decl_*` 가 한다 — 이름을 바꾸거나 지울 때 호출하는 다른 파일을 찾고(`_decl_callers`), 묻고, 사본을 남기고 고치는(`_apply_to_callers`) 절차가 거기 있다. 고칠 자리를 찾고 바꾸는 규칙은 `graph_model` 의 `rename_uses` / `rename_call_io` / `drop_call_io`. 고른 선언은 `app.decl_selection` (구역, 번호)이고, 있으면 `build_properties` 가 노드 대신 `_build_decl_properties` 를 짓는다. 노드를 고르면 풀린다. 줄을 캔버스로 끌면 `app.drop_value` 가 값 읽기 / 값 넣기 노드를 만든다 (`READABLE` / `WRITABLE` 구역, Ctrl = 읽기, Shift = 넣기). 선이 꽂힌 입력의 속성 칸은 `_wired_notice` 가 [선 빼기] 로 바꾼다 |
 | `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`). tkinter 비의존 |
 | `widgets.py` | 공용 위젯: `Tooltip`/`tip`, `MenuBar`(다크 메뉴 막대), `SearchPalette`+`filter_items`, `dark_titlebar` |
 | `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` `datatest.py` | 테스트. 9절 참조 |
@@ -382,6 +382,16 @@ tkinter 콜백에서 난 예외는 `_on_callback_error` (`root.report_callback_e
   실측(2026-12-08, 다시 그리기 중앙값): `MBM_Daily`(노드 40, 값 줄 5) 7.8ms → 6.8ms.
   호출 노드만 40개·값 줄 120개 9.1ms → 11.4ms, 200개·값 줄 600개 10.3ms → 13.5ms
   (축소 0.4 배: 27.9 → 39.1ms, 40.8 → 55.4ms). 폭 캐시 전에는 각각 20ms, 21ms 였다.
+* **값 핀과 값 선.** 값 줄은 호출 말고도 값 넣기(`value`)·돌려주기(출력마다)에 생긴다. 값 읽기 노드
+  (`graph_model.is_pure`)는 실행 핀 없이 한 줄만 그린다. 값 핀의 자리는 `data_anchor(node, 쪽, 핀)`,
+  타입은 `data_pin_type`. 어느 줄인지는 `value_row_hit`(줄 전체 = 선을 놓는 자리), 값 핀을 잡았는지는
+  `data_pin_at`(줄 끝 `PIN_GRAB` 만 = 선을 긋기 시작하는 자리, 나머지는 노드를 끄는 자리). 긋는 중은
+  `_connect_data`, 고른 값 선은 `selected_data_link = (도착 노드, 입력)`, 캔버스 태그는 `dwire:도착:입력`.
+  잇고 빼는 것은 `connect_data` / `disconnect_data` (타입 확인, 로그, `mark_dirty`, 속성 패널 다시 짓기).
+  이름의 타입은 `_scope_types()` 가 다시 그릴 때마다 한 번 읽는다.
+* 한 번 그리는 동안의 값 줄과 "선이 꽂힌 입력" 집합은 `_frame` 에 기억한다 (그리는 중이 아니면 None 이라
+  늘 새로 계산한다). 값 선마다 양 끝 노드의 값 줄을 다시 만들면 선 수 × 줄 수가 된다.
+  실측(2026-12-08, 호출 200개·값 줄 800개·값 선 199개): 캐시 전 36.7ms, 후 15.8ms (값 선 없을 때 14.6ms).
 
 ---
 

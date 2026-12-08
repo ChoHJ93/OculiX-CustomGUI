@@ -3142,6 +3142,353 @@ finally:
     app.macro.dirty = False
 
 
+section(u"값 선 긋기와 값 읽기 노드")
+
+# 값 선은 값 핀(값 줄 끝의 색 네모)에서 값 핀으로 긋는다. 값 읽기 노드는
+# 실행되지 않는 노드라 실행 핀이 없다.
+_dw_tmp = tempfile.mkdtemp(prefix="datawire_")
+_dw_macros = os.path.join(_dw_tmp, "Macros")
+_dw_saved_dir = macro_editor.MACROS_DIR
+macro_editor.MACROS_DIR = _dw_macros
+_dw_logged = []
+_dw_orig_log = app.log_line
+
+
+def _dw_log(text, tag=None):
+    _dw_logged.append((text, tag))
+    return _dw_orig_log(text, tag) if tag else _dw_orig_log(text)
+
+
+try:
+    app.log_line = _dw_log
+    check(u"값 읽기 노드가 등록돼 있다",
+          schema.step_label("getVar") == u"값 읽기"
+          and "getVar" in dict(schema.grouped_types()[u"값"])
+          and schema.summarize({"type": "getVar", "name": "count"})
+          .endswith(u"count"))
+
+    _dw_parent = _vv_save(os.path.join(_dw_macros, "Wire"), dict(
+        graph_model.blank(u"Wire"),
+        variables=[{"name": "count", "type": "int", "default": 2},
+                   {"name": "word", "type": "string"},
+                   {"name": "ratio", "type": "float"}],
+        nodes=[{"id": "n1", "type": "call", "macro": "./Step",
+                "args": {"slot": 5}, "ui": {"x": 300, "y": 40}},
+               {"id": "n2", "type": "call", "macro": "./Step",
+                "ui": {"x": 620, "y": 40}},
+               {"id": "n3", "type": "setVar", "name": "ratio", "value": 1.5,
+                "ui": {"x": 620, "y": 260}}],
+        entry="n1",
+        links=[{"from": "n1", "pin": "next", "to": "n2"},
+               {"from": "n2", "pin": "next", "to": "n3"}]))
+    _vv_save(os.path.join(_dw_macros, "Wire", "Step"), dict(
+        (k, v) for k, v in dict(
+            graph_model.blank(u"Step"),
+            params=[{"name": "slot", "type": "int", "default": 1},
+                    {"name": "who", "type": "string", "default": u"a"},
+                    {"name": "rate", "type": "float", "default": 0.5}],
+            outputs=[{"name": "seen", "type": "int"}]).items()
+        if k != "settings"))
+
+    app.macro = model.Macro.load(_dw_parent)
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    _dw_cv = app.canvas_view
+    _dw_g = app.graph
+    _dw_cv.zoom = 1.0
+    _dw_cv.origin = [40.0, 40.0]
+    _dw_plain = copy.deepcopy(app.macro.data)
+
+    # --- 값 읽기 노드
+    _dw_read = app.drop_value("count", _dw_cv.canvas.winfo_rootx() + 150,
+                              _dw_cv.canvas.winfo_rooty() + 80, choose="read")
+    check(u"변수를 끌어 '값 읽기' 를 고르면 값 읽기 노드가 생긴다",
+          _dw_read is not None and _dw_read["type"] == "getVar"
+          and _dw_read["name"] == "count", u"%r" % (_dw_read,))
+    _dw_rid = _dw_read["id"]
+    check(u"값 읽기 노드에는 사용/실패 시 같은 기본값을 적지 않는다",
+          sorted(k for k in _dw_read if k != "ui") == ["id", "name", "type"],
+          u"%r" % (_dw_read,))
+    _dw_set = app.drop_value("word", 0, 0, choose="set")
+    check(u"'값 넣기' 를 고르면 값 넣기 노드가 생긴다",
+          _dw_set["type"] == "setVar" and _dw_set["name"] == "word")
+    _dw_g.remove_node(_dw_set["id"])
+    _dw_ctrl = app.drop_value("word", 0, 0, state=0x0004)
+    check(u"Ctrl 을 누른 채 놓으면 묻지 않고 값 읽기",
+          _dw_ctrl is not None and _dw_ctrl["type"] == "getVar")
+    _dw_wid = _dw_ctrl["id"]
+    _dw_shift = app.drop_value("word", 0, 0, state=0x0001)
+    check(u"Shift 를 누른 채 놓으면 묻지 않고 값 넣기",
+          _dw_shift is not None and _dw_shift["type"] == "setVar")
+    _dw_g.remove_node(_dw_shift["id"])
+    _dw_g.move_node(_dw_rid, 40, 60)
+    _dw_g.move_node(_dw_wid, 40, 160)
+    _dw_cv.redraw()
+    root.update_idletasks()
+
+    check(u"값 읽기 노드에는 실행 핀을 그리지 않는다",
+          not _dw_cv.canvas.find_withtag("inpin:%s" % _dw_rid)
+          and not [t for i in _dw_cv.canvas.find_withtag("node:%s" % _dw_rid)
+                   for t in _dw_cv.canvas.gettags(i) if t.startswith("outpin:")]
+          and _dw_cv.canvas.find_withtag("inpin:n1"))
+    check(u"값 읽기 노드는 한 줄짜리다",
+          _dw_cv.node_height(_dw_read) == node_canvas.HEADER_H
+          + node_canvas.PIN_ROW_H + node_canvas.PAD)
+    check(u"값 읽기 노드의 이름이 노드에 보인다",
+          u"count" in [_dw_cv.canvas.itemcget(i, "text")
+                       for i in _dw_cv.canvas.find_withtag("node:%s" % _dw_rid)
+                       if _dw_cv.canvas.type(i) == "text"])
+    app.on_node_selected(_dw_rid)
+    check(u"값 읽기 노드의 속성에는 '사용'·'실패 시' 가 없다",
+          u"읽을 값" in _all_labels(app.prop_frame)
+          and u"실패 시" not in _all_labels(app.prop_frame)
+          and u"사용" not in _all_labels(app.prop_frame),
+          u"%r" % (_all_labels(app.prop_frame),))
+    _dw_cv._set_entry(_dw_rid)
+    check(u"값 읽기 노드는 시작 노드가 될 수 없다", _dw_g.entry == "n1")
+
+    # --- 값 핀의 자리
+    _dw_n1 = _dw_g.node("n1")
+    _dw_n2 = _dw_g.node("n2")
+    _dw_out = _dw_cv.data_anchor(_dw_read, "out", "value")
+    _dw_in = _dw_cv.data_anchor(_dw_n1, "in", "slot")
+    check(u"값 핀의 자리: 읽기 노드는 오른쪽 끝, 호출 입력은 왼쪽 끝",
+          _dw_out[0] == _dw_cv.to_screen(40 + node_canvas.NODE_W, 0)[0]
+          and _dw_in[0] == _dw_cv.to_screen(300, 0)[0]
+          and _dw_cv.data_anchor(_dw_n1, "out", "seen")[0]
+          == _dw_cv.to_screen(300 + node_canvas.NODE_W, 0)[0],
+          u"%r %r" % (_dw_out, _dw_in))
+    check(u"없는 값 핀에는 자리가 없다",
+          _dw_cv.data_anchor(_dw_n1, "in", "nope") is None
+          and _dw_cv.data_anchor(_dw_n1, "out", "slot") is None)
+    _dw_wx, _dw_wy = _dw_cv.to_world(*_dw_in)
+    check(u"값 줄의 끝만 값 핀이다 (나머지는 노드를 끄는 자리)",
+          _dw_cv.data_pin_at("n1", _dw_wx + 5, _dw_wy) == ("in", "slot")
+          and _dw_cv.data_pin_at("n1", _dw_wx + 100, _dw_wy) is None)
+    _dw_ox, _dw_oy = _dw_cv.to_world(*_dw_cv.data_anchor(_dw_n1, "out", "seen"))
+    check(u"출력 값 핀은 줄의 오른쪽 끝이다",
+          _dw_cv.data_pin_at("n1", _dw_ox - 5, _dw_oy) == ("out", "seen")
+          and _dw_cv.data_pin_at("n1", _dw_ox - 100, _dw_oy) is None)
+    check(u"값 읽기 노드의 값 핀",
+          _dw_cv.data_pin_at(_dw_rid, *[v - 4 for v in _dw_cv.to_world(*_dw_out)])
+          == ("out", "value"))
+
+    # --- 잇기
+    check(u"정수 변수 → 정수 입력이 이어진다",
+          _dw_cv.connect_data(_dw_rid, "value", "n1", "slot") is True
+          and app.macro.data.get("dataLinks")
+          == [{"from": _dw_rid, "out": "value", "to": "n1", "in": "slot"}]
+          and app.macro.dirty, u"%r" % (app.macro.data.get("dataLinks"),))
+    check(u"선이 꽂힌 입력은 적어 둔 값을 감춘다 (값은 남는다)",
+          _dw_cv.value_rows(_dw_n1)[0] == ("slot", "int", u"", "wired")
+          and _dw_n1["args"] == {"slot": 5}, u"%r" % (_dw_cv.value_rows(_dw_n1),))
+    check(u"값 선이 타입 색으로 그려진다",
+          [_dw_cv.canvas.itemcget(i, "fill")
+           for i in _dw_cv.canvas.find_withtag("dwire:n1:slot")]
+          == [graph_model.data_type_color("int")])
+    check(u"값 선에는 화살표가 없다 (실행 선과 구분된다)",
+          _dw_cv.canvas.itemcget(
+              _dw_cv.canvas.find_withtag("dwire:n1:slot")[0], "arrow") == "none")
+    check(u"정수 → 실수 입력은 이어진다",
+          _dw_cv.connect_data(_dw_rid, "value", "n1", "rate") is True)
+    del _dw_logged[:]
+    check(u"정수 → 문자열 입력은 붙지 않고 이유를 알린다",
+          _dw_cv.connect_data(_dw_rid, "value", "n1", "who") is False
+          and len(app.macro.data["dataLinks"]) == 2
+          and any(u"타입이 다릅니다" in t for t, _g in _dw_logged),
+          u"%r" % (_dw_logged,))
+    check(u"문자열 변수 → 문자열 입력",
+          _dw_cv.connect_data(_dw_wid, "value", "n1", "who") is True)
+    check(u"호출의 출력 → 다음 호출의 입력",
+          _dw_cv.connect_data("n1", "seen", "n2", "slot") is True
+          and _dw_cv.value_rows(_dw_n2)[0][3] == "wired")
+    check(u"입력 하나에는 선 하나 - 다시 이으면 갈린다",
+          _dw_cv.connect_data(_dw_rid, "value", "n2", "slot") is True
+          and [l["from"] for l in app.macro.data["dataLinks"]
+               if l["to"] == "n2"] == [_dw_rid])
+    _dw_cv.connect_data("n1", "seen", "n2", "slot")
+    check(u"값 넣기 노드의 값에도 꽂힌다 (정수 출력 → 실수 변수)",
+          _dw_cv.connect_data("n2", "seen", "n3", "value") is True
+          and _dw_cv.value_rows(_dw_g.node("n3")) == [("value", "float", u"", "wired")],
+          u"%r" % (_dw_cv.value_rows(_dw_g.node("n3")),))
+    check(u"자기 자신에게는 잇지 못한다",
+          _dw_cv.connect_data("n1", "seen", "n1", "slot") is False)
+    _dw_e, _dw_w = _dw_g.validate(family=app._family_data(),
+                                  resolver=app.load_macro_data)
+    check(u"값 선을 이은 매크로가 검사를 통과한다", not _dw_e, u"%r" % (_dw_e,))
+
+    # --- 속성 패널
+    app.on_node_selected("n1")
+    root.update_idletasks()
+    check(u"선이 꽂힌 입력은 값 칸 대신 [선 빼기] 가 나온다",
+          sorted(app.wired_widgets) == ["rate", "slot", "who"]
+          and not app.call_arg_widgets
+          and any(u"값 선으로 받음" in t for t in _all_labels(app.prop_frame)),
+          u"%r %r" % (sorted(app.wired_widgets), sorted(app.call_arg_widgets)))
+    app.wired_widgets["rate"].invoke()
+    root.update_idletasks()
+    check(u"[선 빼기] 를 누르면 선이 빠지고 값 칸이 돌아온다",
+          _dw_g.data_source("n1", "rate") is None
+          and sorted(app.call_arg_widgets) == ["rate"]
+          and sorted(app.wired_widgets) == ["slot", "who"])
+    app.on_node_selected("n3")
+    root.update_idletasks()
+    check(u"값 넣기 노드도 선이 꽂히면 값 칸 대신 [선 빼기]",
+          sorted(app.wired_widgets) == ["value"])
+
+    # --- 마우스로 긋기
+    _dw_cv.redraw()
+    root.update()
+    _dw_cv._tags_at = lambda event: ("node:%s" % _dw_rid, "node")
+    _dw_start = _dw_cv.data_anchor(_dw_read, "out", "value")
+    _dw_cv._on_press(FakeEvent(_dw_start[0] - 6, _dw_start[1]))
+    check(u"값 핀을 누르면 값 선을 긋기 시작한다 (노드는 끌리지 않는다)",
+          _dw_cv._connect_data == (_dw_rid, "out", "value")
+          and _dw_cv._drag_node is None and _dw_cv.dragging())
+    _dw_end = _dw_cv.data_anchor(_dw_n1, "in", "rate")
+    _dw_cv._on_drag(FakeEvent(_dw_end[0] + 60, _dw_end[1]))
+    check(u"긋는 동안 임시 선이 보인다 (노드는 제자리)",
+          _dw_cv._pos(_dw_read) == (40.0, 60.0))
+    _dw_cv._on_release(FakeEvent(_dw_end[0] + 60, _dw_end[1]))
+    check(u"받을 노드의 값 줄 위에 놓으면 이어진다 (줄 어디든)",
+          _dw_g.data_source("n1", "rate") is not None
+          and _dw_g.data_source("n1", "rate")["from"] == _dw_rid
+          and _dw_cv._connect_data is None,
+          u"%r" % (app.macro.data.get("dataLinks"),))
+    _dw_cv._tags_at = lambda event: ("node:n1", "node")
+    _dw_cv._on_press(FakeEvent(_dw_end[0] + 6, _dw_end[1]))
+    check(u"입력 핀에서도 긋기 시작할 수 있다",
+          _dw_cv._connect_data == ("n1", "in", "rate"))
+    _dw_cv._on_release(FakeEvent(5, _dw_cv.canvas.winfo_height() - 5))
+    check(u"꽂힌 입력 핀을 빈 곳에 놓으면 선이 빠진다",
+          _dw_g.data_source("n1", "rate") is None)
+    _dw_cv._on_press(FakeEvent(_dw_end[0] + 90, _dw_end[1]))
+    check(u"값 줄의 가운데를 누르면 평소처럼 노드를 고른다",
+          _dw_cv._connect_data is None and _dw_cv.selected_node == "n1")
+    _dw_cv._on_release(FakeEvent(_dw_end[0] + 90, _dw_end[1]))
+    del _dw_cv._tags_at
+
+    # 실행 선은 값 읽기 노드에 붙지 않는다
+    _dw_links = copy.deepcopy(_dw_g.links)
+    _dw_cv._connect_from = ("n3", "next")
+    _dw_mid = _dw_cv.to_screen(40 + node_canvas.NODE_W / 2, 60 + 8)
+    del _dw_logged[:]
+    _dw_cv._on_release(FakeEvent(*_dw_mid))
+    check(u"값 읽기 노드에는 실행 선을 이을 수 없다 (이유를 알린다)",
+          _dw_g.links == _dw_links
+          and any(u"값 읽기 노드" in t for t, _g in _dw_logged),
+          u"%r" % (_dw_logged,))
+
+    # --- 고르고 지우기
+    _dw_cv.selected_data_link = ("n1", "who")
+    _dw_cv.redraw()
+    check(u"고른 값 선은 강조색으로 그려진다",
+          _dw_cv.canvas.itemcget(_dw_cv.canvas.find_withtag("dwire:n1:who")[0],
+                                 "fill") == node_canvas.WIRE_SEL)
+    _dw_count = len(_dw_g.nodes)
+    _dw_cv.delete_selection()
+    check(u"값 선을 고르고 Delete 를 누르면 그 선만 지워진다",
+          _dw_g.data_source("n1", "who") is None and len(_dw_g.nodes) == _dw_count
+          and _dw_cv.selected_data_link is None)
+
+    # --- 보이는 것만 그리기
+    _dw_cv.redraw()
+    _dw_shown = len([i for i in _dw_cv.canvas.find_withtag("wire")
+                     if any(t.startswith("dwire:")
+                            for t in _dw_cv.canvas.gettags(i))])
+    _dw_cv.origin = [-5000.0, -5000.0]
+    _dw_cv.redraw()
+    _dw_hidden = len([i for i in _dw_cv.canvas.find_withtag("wire")
+                      if any(t.startswith("dwire:")
+                             for t in _dw_cv.canvas.gettags(i))])
+    check(u"화면 밖의 값 선은 그리지 않는다",
+          _dw_shown == len(_dw_g.data_links) and _dw_hidden == 0,
+          u"%r %r" % (_dw_shown, _dw_hidden))
+    _dw_cv.origin = [40.0, 40.0]
+
+    # 값 줄을 접어도 선은 보인다
+    _dw_cv._toggle_values("n1")
+    _dw_cv.redraw()
+    check(u"값 줄을 접어도 값 선은 접기 줄에 모여 보인다",
+          _dw_cv.values_collapsed(_dw_n1)
+          and len(_dw_cv.canvas.find_withtag("dwire:n1:slot")) == 1)
+    _dw_cv._toggle_values("n1")
+
+    # --- 실행 취소
+    app._sync_history_owner()
+    app.history.reset(app.macro.data)
+    _dw_before = copy.deepcopy(app.macro.data.get("dataLinks"))
+    _dw_cv.connect_data(_dw_wid, "value", "n1", "who")
+    app._commit_history()
+    check(u"값 선 긋기를 실행 취소하면 선이 사라진다",
+          app.undo() and app.macro.data.get("dataLinks") == _dw_before,
+          u"%r" % (app.macro.data.get("dataLinks"),))
+    check(u"다시 실행하면 돌아온다",
+          app.redo() and app.graph.data_source("n1", "who") is not None)
+    _dw_g = app.graph
+    _dw_cv = app.canvas_view
+
+    # --- 저장과 노드 삭제
+    app.macro.save()
+    _dw_saved = _vp_load(_dw_parent)
+    check(u"값 선이 파일에 dataLinks 로 저장되고 requires 가 붙는다",
+          len(_dw_saved.get("dataLinks") or []) == len(_dw_g.data_links)
+          and _dw_saved.get("requires") == "variables")
+    _dw_cv._delete_nodes([_dw_rid])
+    check(u"노드를 지우면 거기 걸린 값 선도 지워진다",
+          not [l for l in _dw_g.data_links if _dw_rid in (l["from"], l["to"])])
+    _dw_cv._delete_nodes([n["id"] for n in list(_dw_g.nodes)
+                          if n["id"] not in ("n1", "n2", "n3")])
+    for _l in list(_dw_g.data_links):
+        _dw_g.disconnect_data(_l["to"], _l["in"])
+    check(u"값 선이 다 없어지면 dataLinks 를 남기지 않는다",
+          "dataLinks" not in app.macro.data
+          and [dict((k, v) for k, v in n.items() if k != "ui")
+               for n in app.macro.data["nodes"]]
+          == [dict((k, v) for k, v in n.items() if k != "ui")
+              for n in _dw_plain["nodes"]]
+          and app.macro.data["links"] == _dw_plain["links"],
+          u"%r" % (app.macro.data,))
+
+    # --- 하위 매크로: 입력을 끌면 값 읽기
+    app.macro.dirty = False
+    app.macro = model.Macro.load(os.path.join(_dw_macros, "Wire", "Step",
+                                              "macro.json"))
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    _dw_p = app.drop_value("slot", 0, 0)
+    check(u"입력을 끌면 묻지 않고 값 읽기 노드가 된다",
+          _dw_p is not None and _dw_p["type"] == "getVar" and _dw_p["name"] == "slot")
+    _dw_ret = app.graph.add_node(schema.new_step("return"), 400, 0)
+    app.canvas_view.redraw()
+    check(u"돌려주기 노드에 출력마다 값 줄이 있다",
+          app.canvas_view.value_rows(_dw_ret) == [("seen", "int", u"0", "default")],
+          u"%r" % (app.canvas_view.value_rows(_dw_ret),))
+    check(u"입력 → 돌려주기 노드의 출력으로 값 선을 잇는다",
+          app.canvas_view.connect_data(_dw_p["id"], "value", _dw_ret["id"], "seen")
+          and app.canvas_view.value_rows(_dw_ret)[0][3] == "wired")
+    app.on_node_selected(_dw_ret["id"])
+    root.update_idletasks()
+    check(u"돌려주기 노드의 꽂힌 출력도 값 칸 대신 [선 빼기]",
+          sorted(app.wired_widgets) == ["seen"] and not app.return_value_widgets)
+    _dw_e, _dw_w = app.graph.validate(family=app._family_data(),
+                                      resolver=app.load_macro_data)
+    check(u"하위 매크로의 값 선도 검사를 통과한다", not _dw_e, u"%r" % (_dw_e,))
+    check(u"도움말에 값 선이 있다",
+          u"값 선 긋기" in macro_editor.SHORTCUT_HELP
+          and u"값 읽기 노드" in macro_editor.SHORTCUT_HELP)
+finally:
+    app.log_line = _dw_orig_log
+    macro_editor.MACROS_DIR = _dw_saved_dir
+    shutil.rmtree(_dw_tmp, ignore_errors=True)
+    app.macro = model.Macro(graph_model.blank(u"값 선 시험 끝"))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+
+
 section(u"반복 - 횟수와 조건은 한쪽만")
 
 # 새 반복 노드에는 기본값 times 가 들어 있다. 조건을 골랐는데 times 가 남으면

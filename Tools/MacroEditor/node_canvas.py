@@ -59,6 +59,7 @@ THUMB_GAP = 6          # 그림 여러 장을 나란히 놓을 때의 간격
 THUMB_LABEL_H = 13     # '시작' / '끝' 같은 자리 이름을 적는 줄
 COLLAPSE_H = 16        # 접기 아이콘 줄
 VALUE_ROW_H = 18       # 호출 노드의 값 줄 (입력 하나에 한 줄)
+PIN_GRAB = 22          # 값 줄의 끝에서 이만큼이 값 핀을 잡는 자리
 PAD = 8
 CORNER = 7
 
@@ -124,6 +125,12 @@ class NodeCanvas(ttk.Frame):
         self._selected_node = None       # 그중 활성 노드
         self._notified_node = None       # 속성 패널에 마지막으로 알린 노드
         self.selected_link = None
+        self.selected_data_link = None   # 고른 값 선 (도착 노드, 입력 이름)
+        self._connect_data = None        # 긋는 중인 값 선 (노드, "in"|"out", 핀)
+        self._scope = None               # 이름 -> 타입 (다시 그릴 때마다 새로 읽는다)
+        # 한 번 그리는 동안만 쓰는 계산 결과 (값 줄, 선이 꽂힌 입력). 그리는
+        # 중이 아니면 None 이라 늘 새로 계산한다 - 낡은 값을 읽지 않는다.
+        self._frame = None
 
         self._drag_node = None
         self._drag_offset = (0, 0)
@@ -319,11 +326,49 @@ class NodeCanvas(ttk.Frame):
         """호출 노드의 값 줄. [(이름, 타입, 보일 글자, 종류), ...]
 
         종류: "set" 적어 둔 값 / "default" 대상의 기본값 / "missing" 값이 필요한데
-        없음. 대상 매크로의 선언에서 만든다 (편집기가 캐시한다 - 그릴 때마다
+        없음 / "wired" 값 선이 꽂힘 / "into"·"out" 출력. 대상 매크로의 선언에서 만든다 (편집기가 캐시한다 - 그릴 때마다
         파일을 읽지 않는다). 입력이 없는 대상과 호출이 아닌 노드는 빈 목록이라
         그런 노드의 크기는 예전과 같다.
         """
-        if node.get("type") != "call":
+        frame = self._frame
+        if frame is None:
+            return self._value_rows(node)
+        key = node.get("id")
+        rows = frame["rows"].get(key)
+        if rows is None:
+            rows = frame["rows"][key] = self._value_rows(node)
+        return rows
+
+    def _value_rows(self, node):
+        ntype = node.get("type")
+        if ntype == "setVar":
+            wtype = self._scope_types()[1].get(node.get("name"))
+            if self._wired(node, graph_model.VALUE_PIN):
+                return [(graph_model.VALUE_PIN, wtype, u"", "wired")]
+            if "value" in node:
+                return [(graph_model.VALUE_PIN, wtype,
+                         self._value_text(node["value"]), "set")]
+            return [(graph_model.VALUE_PIN, wtype, u"값 필요", "missing")]
+        if ntype == "return":
+            values = node.get("values")
+            values = values if isinstance(values, dict) else {}
+            rows = []
+            for decl in graph_model.declared(self.graph.data if self.graph
+                                             else {}, graph_model.OUTPUTS):
+                name = decl.get("name")
+                if not name:
+                    continue
+                if self._wired(node, name):
+                    rows.append((name, decl.get("type"), u"", "wired"))
+                elif name in values:
+                    rows.append((name, decl.get("type"),
+                                 self._value_text(values[name]), "set"))
+                else:
+                    rows.append((name, decl.get("type"), self._value_text(
+                        decl.get("default", graph_model.TYPE_ZERO.get(
+                            decl.get("type"), u""))), "default"))
+            return rows
+        if ntype != "call":
             return []
         decls = self.app.call_decls(node.get("macro"))
         if not decls or not (decls.get("params") or decls.get("outputs")):
@@ -337,7 +382,9 @@ class NodeCanvas(ttk.Frame):
             name = param.get("name")
             if not name:
                 continue
-            if name in args:
+            if self._wired(node, name):
+                rows.append((name, param.get("type"), u"", "wired"))
+            elif name in args:
                 rows.append((name, param.get("type"),
                              self._value_text(args[name]), "set"))
             elif "default" in param:
@@ -355,6 +402,33 @@ class NodeCanvas(ttk.Frame):
             else:
                 rows.append((name, out.get("type"), u"받지 않음", "out"))
         return rows
+
+    def _wired(self, node, pin):
+        if self.graph is None:
+            return False
+        frame = self._frame
+        if frame is None:
+            return self.graph.data_source(node.get("id"), pin) is not None
+        wired = frame.get("wired")
+        if wired is None:
+            wired = frame["wired"] = set(
+                (l.get("to"), l.get("in")) for l in self.graph.data_links)
+        return (node.get("id"), pin) in wired
+
+    def _scope_types(self):
+        """(읽을 수 있는 이름 -> 타입, 값을 넣을 수 있는 이름 -> 타입)."""
+        if self._scope is None:
+            data = self.graph.data if self.graph is not None else {}
+            family = None
+            reader = getattr(self.app, "_family_data", None)
+            if reader is not None:
+                try:
+                    family = reader()
+                except Exception:
+                    family = None
+            self._scope = (graph_model.readable_types(data, family),
+                           graph_model.writable_types(data, family))
+        return self._scope
 
     @staticmethod
     def _rows_label(rows, collapsed):
@@ -377,7 +451,14 @@ class NodeCanvas(ttk.Frame):
     def value_row_hit(self, node_id, world_y):
         """그 높이의 값 줄 ("in" 입력 / "out" 출력, 이름). 값 줄이 아니면 None."""
         node = self.graph.node(node_id) if self.graph else None
-        if node is None or self.values_collapsed(node):
+        if node is None:
+            return None
+        if graph_model.is_pure(node):
+            top = self._pos(node)[1] + HEADER_H
+            if top <= world_y < top + PIN_ROW_H:
+                return "out", graph_model.VALUE_PIN
+            return None
+        if self.values_collapsed(node):
             return None
         rows = self.value_rows(node)
         if not rows:
@@ -445,6 +526,53 @@ class NodeCanvas(ttk.Frame):
         index = names.index(pin) if pin in names else 0
         return self.to_screen(x + NODE_W, y + HEADER_H + PIN_ROW_H * (index + 0.5))
 
+    def _value_row(self, node, side, pin):
+        """그 값 핀의 (줄 번호, 타입). 그 노드에 없는 핀이면 None."""
+        for index, row in enumerate(self.value_rows(node)):
+            row_side = "out" if row[3] in ("into", "out") else "in"
+            if row_side == side and row[0] == pin:
+                return index, row[1]
+        return None
+
+    def data_pin_type(self, node, side, pin):
+        """값 핀의 타입 (모르면 None)."""
+        if graph_model.is_pure(node):
+            return self._scope_types()[0].get(node.get("name"))
+        found = self._value_row(node, side, pin)
+        return found[1] if found else None
+
+    def data_anchor(self, node, side, pin):
+        """값 핀이 놓인 화면 좌표. 그 노드에 없는 핀이면 None.
+
+        값 줄을 접어 두었으면 접기 줄의 높이에 모은다 (선은 보여야 한다).
+        """
+        x, y = self._pos(node)
+        edge = x + NODE_W if side == "out" else x
+        if graph_model.is_pure(node):
+            return self.to_screen(edge, y + HEADER_H + PIN_ROW_H / 2.0)
+        found = self._value_row(node, side, pin)
+        if found is None:
+            return None
+        top = y + HEADER_H + max(
+            1, len(graph_model.exec_pins(node.get("type")))) * PIN_ROW_H
+        if self.values_collapsed(node):
+            return self.to_screen(edge, top + COLLAPSE_H / 2.0)
+        return self.to_screen(
+            edge, top + COLLAPSE_H + VALUE_ROW_H * (found[0] + 0.5))
+
+    def data_pin_at(self, node_id, world_x, world_y):
+        """그 자리가 값 핀(줄 끝의 색 표시 둘레)이면 (쪽, 이름). 아니면 None.
+
+        줄 전체가 아니라 끝만 본다 - 줄의 나머지는 노드를 고르고 끄는 자리다.
+        """
+        hit = self.value_row_hit(node_id, world_y)
+        if hit is None:
+            return None
+        x = self._pos(self.graph.node(node_id))[0]
+        if hit[0] == "in":
+            return hit if world_x <= x + PIN_GRAB else None
+        return hit if world_x >= x + NODE_W - PIN_GRAB else None
+
     # ---------------------------------------------------------------- 그리기
 
     def set_graph(self, graph, base_dir=None):
@@ -452,6 +580,9 @@ class NodeCanvas(ttk.Frame):
         self.base_dir = base_dir
         self.selected_node = None
         self.selected_link = None
+        self.selected_data_link = None
+        self._connect_data = None
+        self._scope = None
         self.problems = {}               # 다른 그래프의 표식을 끌고 오지 않는다
         self.redraw()
 
@@ -466,7 +597,8 @@ class NodeCanvas(ttk.Frame):
         편집기가 실행 취소 기록을 끊을 때 본다 - 끄는 도중에 끊으면 한 번의
         이동이 여러 단계로 쪼개진다.
         """
-        return self._drag_node is not None or self._connect_from is not None
+        return self._drag_node is not None or self._connect_from is not None \
+            or self._connect_data is not None
 
     def _view_changed(self):
         """확대율이나 선택이 바뀌었다고 편집기에 알린다 (상태줄 갱신용)."""
@@ -475,9 +607,17 @@ class NodeCanvas(ttk.Frame):
             notify()
 
     def redraw(self):
+        self._frame = {"rows": {}}
+        try:
+            self._redraw()
+        finally:
+            self._frame = None
+
+    def _redraw(self):
         c = self.canvas
         c.delete("all")
         self._thumb_refs = []
+        self._scope = None
         if self.graph is None:
             c.create_text(24, 24, anchor="nw", fill=SUBTEXT, font=theme.FONT,
                           text=u"그래프 매크로가 아닙니다.")
@@ -490,6 +630,8 @@ class NodeCanvas(ttk.Frame):
         self.drawn_nodes = 0
         for link in self.graph.links:
             self._draw_wire(link, view=view)
+        for link in self.graph.data_links:
+            self._draw_data_wire(link, view=view)
         for node in self.graph.nodes:
             if view is not None and not self._in_view(self.node_rect(node), view):
                 continue
@@ -620,6 +762,25 @@ class NodeCanvas(ttk.Frame):
                       text=self._fit(title, title_font, right - title_x),
                       fill=TEXT, font=title_font, tags=(tag, "node"))
 
+        if graph_model.is_pure(node):
+            # 값만 내보내는 노드. 실행 핀이 없고, 한 줄에 이름과 값 핀만 있다.
+            name = node.get("name") or u"(값 미지정)"
+            vtype = self._scope_types()[0].get(node.get("name"))
+            mid = y + header + PIN_ROW_H * self.zoom / 2
+            box = 3.5 * self.zoom
+            row_font = ("맑은 고딕", small)
+            c.create_rectangle(x + w - 10 * self.zoom - box, mid - box,
+                               x + w - 10 * self.zoom + box, mid + box,
+                               fill=graph_model.data_type_color(vtype),
+                               outline="", tags=(tag, "node"))
+            c.create_text(x + w - 20 * self.zoom, mid, anchor="e",
+                          text=self._fit(name, row_font, w - 40 * self.zoom),
+                          fill=TEXT if node.get("name") in self._scope_types()[0]
+                          else theme.WARN,
+                          font=row_font, tags=(tag, "node"))
+            self._draw_problem(node_id, x, y, tag)
+            return
+
         # 입력 핀 (타입 표시)
         ix, iy = self._input_anchor(node)
         in_type = graph_model.input_pin_type(ntype)
@@ -662,7 +823,11 @@ class NodeCanvas(ttk.Frame):
                           text=self._clip(detail, 26), fill=SUBTEXT,
                           font=("맑은 고딕", small), tags=(tag, "node"))
 
+        self._draw_problem(node_id, x, y, tag)
+
+    def _draw_problem(self, node_id, x, y, tag):
         # 검사에서 걸린 노드. 왼쪽 위 모서리에 걸쳐 그려서 축소해도 눈에 띈다.
+        c = self.canvas
         level = self.problems.get(node_id)
         if level:
             colour = theme.ERR if level == "err" else theme.WARN
@@ -727,7 +892,9 @@ class NodeCanvas(ttk.Frame):
                                x + 10 * zoom + box, mid + box,
                                fill=graph_model.data_type_color(ptype),
                                outline="", tags=row_tag)
-            if kind == "set":
+            if kind == "wired":
+                shown, colour = u"", FAINT        # 값은 선으로 들어온다
+            elif kind == "set":
                 shown, colour = u"[ %s ]" % text, TEXT
             elif kind == "default":
                 shown, colour = u"( %s )" % text, FAINT
@@ -737,6 +904,8 @@ class NodeCanvas(ttk.Frame):
             c.create_text(x + w - 10 * zoom, mid, anchor="e", text=shown,
                           fill=colour, font=font, tags=row_tag)
             used = self._text_width(shown, font)
+            if name == graph_model.VALUE_PIN and node.get("type") == "setVar":
+                name = u"값"
             c.create_text(x + 20 * zoom, mid, anchor="w",
                           text=self._fit(name, font, room - used - 8 * zoom),
                           fill=SUBTEXT, font=font, tags=row_tag)
@@ -832,6 +1001,48 @@ class NodeCanvas(ttk.Frame):
                                 fill=colour, arrow="last",
                                 arrowshape=(10, 12, 4), tags=(tag, "wire"))
 
+    def _draw_data_wire(self, link, temp=None, view=None):
+        """값 선. 실행 선보다 가늘고 화살표가 없으며 값의 타입 색이다.
+
+        temp = (노드 id, 쪽, 핀, (화면 x, y)) 이면 긋는 중인 선이다.
+        """
+        if temp is not None:
+            node_id, side, pin, point = temp
+            node = self.graph.node(node_id)
+            start = self.data_anchor(node, side, pin) if node else None
+            if start is None:
+                return
+            ptype = self.data_pin_type(node, side, pin)
+            (x1, y1), (x2, y2) = (start, point) if side == "out" \
+                else (point, start)
+            selected = False
+            tags = ("wire",)
+        else:
+            src = self.graph.node(link.get("from"))
+            dst = self.graph.node(link.get("to"))
+            if src is None or dst is None:
+                return
+            start = self.data_anchor(src, "out", link.get("out"))
+            end = self.data_anchor(dst, "in", link.get("in"))
+            if start is None or end is None:
+                return                   # 없어진 핀 - 검사(F7)가 알린다
+            (x1, y1), (x2, y2) = start, end
+            ptype = self.data_pin_type(src, "out", link.get("out"))
+            selected = self.selected_data_link == (link.get("to"),
+                                                   link.get("in"))
+            tags = ("dwire:%s:%s" % (link.get("to"), link.get("in")), "wire")
+        stretch = max(30.0, abs(x2 - x1) * 0.5) * self.zoom
+        points = [x1, y1, x1 + stretch, y1, x2 - stretch, y2, x2, y2]
+        if view is not None and not self._in_view(
+                (min(points[0::2]), min(points[1::2]),
+                 max(points[0::2]), max(points[1::2])), view):
+            return
+        self.canvas.create_line(
+            *points, smooth=True, splinesteps=24,
+            width=max(1, int(1.6 * self.zoom)) + (1 if selected else 0),
+            fill=WIRE_SEL if selected else graph_model.data_type_color(ptype),
+            tags=tags)
+
     @staticmethod
     def _clip(text, limit):
         text = text or u""
@@ -882,6 +1093,8 @@ class NodeCanvas(ttk.Frame):
 
     @staticmethod
     def _detail(node):
+        if graph_model.is_pure(node):
+            return u""                   # 이름이 값 줄에 이미 보인다
         summary = schema.summarize(node)
         if u"—" in summary:
             return summary.split(u"—", 1)[1].strip()
@@ -985,21 +1198,40 @@ class NodeCanvas(ttk.Frame):
             self._connect_from = (node_id, pin)
             return
 
+        dwire = self._find_tag(tags, "dwire:")
+        if dwire:
+            _prefix, to_id, pin = dwire.split(":", 2)
+            self.selected_data_link = (to_id, pin)
+            self.selected_link = None
+            self.selected_node = None
+            self.redraw()
+            return
+
         wire = self._find_tag(tags, "wire:")
         if wire:
             _prefix, from_id, pin = wire.split(":", 2)
             self.selected_link = (from_id, pin)
+            self.selected_data_link = None
             self.selected_node = None
             self.redraw()
             return
 
         node_tag = self._find_tag(tags, "node:")
         if node_tag:
+            node_id = node_tag.split(":", 1)[1]
+            grabbed = self.data_pin_at(node_id, *self.to_world(event.x, event.y))
+            if grabbed and mode == SELECT_REPLACE:
+                # 값 핀에서 누르면 값 선을 긋기 시작한다 (노드를 끌지 않는다)
+                self._connect_data = (node_id, grabbed[0], grabbed[1])
+                self.selected_link = None
+                self.selected_data_link = None
+                return
             self._press_on_node(event, node_tag.split(":", 1)[1], mode)
             return
 
         # 빈 곳 - 범위 선택을 시작한다. 끌지 않고 떼면 그냥 클릭으로 본다.
         self.selected_link = None
+        self.selected_data_link = None
         self._marquee = (event.x, event.y, event.x, event.y)
         self._marquee_mode = mode
         self._marquee_base = set(self.selected_nodes)
@@ -1009,6 +1241,7 @@ class NodeCanvas(ttk.Frame):
         if node is None:
             return
         self.selected_link = None
+        self.selected_data_link = None
         self._marquee = None
         self._press_collapse = False
         self._moved = False
@@ -1062,6 +1295,12 @@ class NodeCanvas(ttk.Frame):
             self._draw_wire(link, temp_to=(event.x, event.y))
             return
 
+        if self._connect_data:
+            self.redraw()
+            self._draw_data_wire(None, temp=self._connect_data
+                                 + ((event.x, event.y),))
+            return
+
         if self._marquee:
             sx, sy = self._marquee[0], self._marquee[1]
             self._marquee = (sx, sy, event.x, event.y)
@@ -1106,7 +1345,11 @@ class NodeCanvas(ttk.Frame):
             target = self._node_at(event)
             from_id, pin = self._connect_from
             self._connect_from = None
-            if target and target != from_id:
+            if target and graph_model.is_pure(self.graph.node(target)):
+                self.app.log_line(
+                    u"연결 실패: 값 읽기 노드에는 실행 선을 이을 수 없습니다. "
+                    u"그 노드의 값 핀에서 값 선을 이으세요", "err")
+            elif target and target != from_id:
                 try:
                     self.graph.connect(from_id, pin, target)
                     self.app.mark_dirty()
@@ -1117,6 +1360,25 @@ class NodeCanvas(ttk.Frame):
                 if self.graph.disconnect(from_id, pin):
                     self.app.mark_dirty()
                     self.app.log_line(u"연결 해제: %s.%s" % (from_id, pin))
+            self.redraw()
+
+        elif self._connect_data:
+            start_id, side, pin = self._connect_data
+            self._connect_data = None
+            target = self._node_at(event)
+            hit = self.value_row_hit(
+                target, self.to_world(event.x, event.y)[1]) if target else None
+            if hit is not None and hit[0] != side and target != start_id:
+                if side == "out":
+                    self.connect_data(start_id, pin, target, hit[1])
+                else:
+                    self.connect_data(target, hit[1], start_id, pin)
+            elif hit is not None and target != start_id:
+                self.app.log_line(
+                    u"값 선은 출력(오른쪽)에서 입력(왼쪽)으로 잇습니다", "err")
+            elif target is None and side == "in":
+                # 꽂혀 있던 입력을 빈 곳으로 끌어 놓으면 선을 뺀다 (실행 선과 같다)
+                self.disconnect_data(start_id, pin)
             self.redraw()
 
         elif self._marquee:
@@ -1297,24 +1559,74 @@ class NodeCanvas(ttk.Frame):
         wx, wy = self.to_world(sx, sy)
         return self.add_call_node(ref, wx - NODE_W / 2, wy - HEADER_H / 2)
 
-    def drop_value_node(self, name, x_root, y_root):
-        """변수 패널에서 끌어다 놓은 변수를 값 넣기 노드로 만든다."""
+    def drop_value_node(self, name, x_root, y_root, read=False):
+        """변수 패널에서 끌어다 놓은 이름을 값 넣기(또는 값 읽기) 노드로 만든다."""
         if self.graph is None:
             return None
         sx = x_root - self.canvas.winfo_rootx()
         sy = y_root - self.canvas.winfo_rooty()
         wx, wy = self.to_world(sx, sy)
-        return self.add_value_node(name, wx - NODE_W / 2, wy - HEADER_H / 2)
+        return self.add_value_node(name, wx - NODE_W / 2, wy - HEADER_H / 2,
+                                   read=read)
 
-    def add_value_node(self, name, x=None, y=None):
-        """변수 `name` 에 값을 넣는 노드를 만든다. 좌표는 월드 좌표."""
-        node = self.add_node("setVar", x, y)
+    def add_value_node(self, name, x=None, y=None, read=False):
+        """`name` 에 값을 넣는 노드를 만든다. read 면 그 값을 읽는 노드.
+
+        좌표는 월드 좌표.
+        """
+        node = self.add_node("getVar" if read else "setVar", x, y)
         if node is None:
             return None
         node["name"] = name
         self.redraw()
         self.app.on_node_selected(node["id"])
         return node
+
+    def connect_data(self, from_id, out, to_id, pin):
+        """값 선을 잇는다. 타입이 안 맞으면 잇지 않고 이유를 알린다. 됐으면 True."""
+        src = self.graph.node(from_id) if self.graph else None
+        dst = self.graph.node(to_id) if self.graph else None
+        if src is None or dst is None:
+            return False
+        if self.data_anchor(src, "out", out) is None \
+                or self.data_anchor(dst, "in", pin) is None:
+            self.app.log_line(u"값 선 실패: 그 노드에 없는 값 핀입니다", "err")
+            return False
+        stype = self.data_pin_type(src, "out", out)
+        dtype = self.data_pin_type(dst, "in", pin)
+        if not graph_model.pin_compatible(stype, dtype):
+            labels = graph_model.PARAM_TYPE_LABELS
+            self.app.log_line(
+                u"값 선 실패: 타입이 다릅니다 (%s → %s). 정수를 실수 자리에 "
+                u"넣는 것만 자동으로 바꿉니다"
+                % (labels.get(stype, stype), labels.get(dtype, dtype)), "err")
+            return False
+        try:
+            self.graph.connect_data(from_id, out, to_id, pin)
+        except graph_model.GraphError as exc:
+            self.app.log_line(u"값 선 실패: %s" % exc, "err")
+            return False
+        self.app.mark_dirty()
+        self.app.log_line(u"값 선: %s.%s -> %s.%s" % (from_id, out, to_id, pin))
+        self.redraw()
+        self._refresh_properties()           # 속성 패널의 값 칸이 바뀐다
+        return True
+
+    def disconnect_data(self, to_id, pin):
+        if self.graph is None or not self.graph.disconnect_data(to_id, pin):
+            return False
+        if self.selected_data_link == (to_id, pin):
+            self.selected_data_link = None
+        self.app.mark_dirty()
+        self.app.log_line(u"값 선 해제: %s.%s" % (to_id, pin))
+        self.redraw()
+        self._refresh_properties()
+        return True
+
+    def _refresh_properties(self):
+        rebuild = getattr(self.app, "build_properties", None)
+        if rebuild is not None:
+            rebuild()
 
     def add_call_node(self, ref, x=None, y=None):
         """매크로 `ref` 를 부르는 호출 노드를 만든다. 좌표는 월드 좌표."""
@@ -1339,6 +1651,9 @@ class NodeCanvas(ttk.Frame):
         return True
 
     def delete_selection(self):
+        if self.selected_data_link:
+            self.disconnect_data(*self.selected_data_link)
+            return
         if self.selected_link:
             from_id, pin = self.selected_link
             self.graph.disconnect(from_id, pin)
@@ -1366,6 +1681,10 @@ class NodeCanvas(ttk.Frame):
         self.redraw()
 
     def _set_entry(self, node_id):
+        if graph_model.is_pure(self.graph.node(node_id)):
+            self.app.log_line(u"값 읽기 노드는 실행되는 노드가 아니라 시작 "
+                              u"노드가 될 수 없습니다", "err")
+            return
         self.graph.entry = node_id
         self.app.mark_dirty()
         self.redraw()

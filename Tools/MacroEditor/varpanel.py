@@ -29,6 +29,8 @@ SECTION_HINTS = {
 
 # 값을 넣을 수 있는 구역. 이 구역의 줄은 캔버스로 끌어 값 넣기 노드를 만든다.
 WRITABLE = (graph_model.VARIABLES, graph_model.LOCALS)
+# 값을 읽을 수 있는 구역. 캔버스로 끌면 값 읽기 노드가 된다 (출력은 읽는 이름이 아니다).
+READABLE = WRITABLE + (graph_model.PARAMS,)
 
 
 def value_text(value):
@@ -193,7 +195,8 @@ class VariablePanel(object):
         row.swatch = swatch
         row.labels = (type_label, name_label, value_label)
         name = decl.get("name")
-        draggable = key in WRITABLE and bool(name)
+        draggable = key in READABLE and bool(name)
+        writable = key in WRITABLE
         for widget in (row, swatch, type_label, name_label, value_label):
             if index is None:
                 widget.bind("<Button-1>",
@@ -205,8 +208,8 @@ class VariablePanel(object):
                 widget.bind("<Double-Button-1>",
                             lambda _e, k=key, i=index: self.app.focus_decl_name(k, i))
             widget.bind("<Button-3>",
-                        lambda e, k=key, i=index, n=name, d=draggable:
-                        self._menu(e, k, i, n, d))
+                        lambda e, k=key, i=index, n=name, d=draggable,
+                        w=writable: self._menu(e, k, i, n, d, w))
             if draggable:
                 widget.bind("<B1-Motion>", self.app._on_library_drag)
                 widget.bind("<ButtonRelease-1>", self.app._on_library_drop)
@@ -222,7 +225,8 @@ class VariablePanel(object):
 
     def _press_borrowed(self, name, draggable):
         self.app.status.set(u"부모 매크로의 변수입니다. 고치려면 [부모 열기] 를 "
-                            u"누르세요. 캔버스로 끌면 값 넣기 노드가 생깁니다.")
+                            u"누르세요. 캔버스로 끌면 값 읽기 / 값 넣기 노드가 "
+                            u"생깁니다.")
         if draggable:
             self.app.begin_value_drag(name)
 
@@ -238,10 +242,14 @@ class VariablePanel(object):
         if picked:
             self.app.remove_decl(picked[0], picked[1])
 
-    def _menu(self, event, key, index, name=None, draggable=False):
+    def _menu(self, event, key, index, name=None, draggable=False,
+              writable=False):
         menu = tk.Menu(self.frame, tearoff=0)
         theme.style_menu(menu)
         if draggable:
+            menu.add_command(label=u"값 읽기 노드 추가",
+                             command=lambda: self.app.add_read_node(name))
+        if draggable and writable:
             menu.add_command(label=u"값 넣기 노드 추가",
                              command=lambda: self.app.add_value_node(name))
         if index is None:

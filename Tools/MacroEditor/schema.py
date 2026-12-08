@@ -346,6 +346,15 @@ STEP_TYPES = OrderedDict([
              "help": u"적어 둔 값. $이름 을 고르면 그 변수·입력의 지금 값을 넣는다"},
         ],
     }),
+    ("getVar", {
+        "label": u"값 읽기",
+        "group": u"값",
+        "fields": [
+            {"name": "name", "type": "param_name", "label": u"읽을 값",
+             "help": u"변수·입력·지역 변수 가운데 하나. 이 노드는 실행되지 않고, "
+                     u"오른쪽 값 핀에서 선을 이은 노드가 그 값을 받아 쓴다"},
+        ],
+    }),
     ("return", {
         "label": u"돌려주기",
         "group": u"값",
@@ -641,6 +650,8 @@ def summarize(step):
         values = step.get("values") if isinstance(step.get("values"), dict) else {}
         detail = u", ".join(u"%s = %s" % (key, value_text(values[key]))
                             for key in sorted(values.keys())) or u"여기서 끝"
+    elif stype == "getVar":
+        detail = step.get("name") or u"(값 미지정)"
     elif stype == "setVar":
         detail = u"%s %s %s" % (step.get("name") or u"(변수 미지정)",
                                 u"+=" if step.get("op") == "add" else u"=",

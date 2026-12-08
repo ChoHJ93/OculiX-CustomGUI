@@ -54,6 +54,7 @@ engine_steps = {
     "rightClick", "hover", "mouseDown", "mouseUp", "drag", "wheel",
     "type", "key", "waitColor", "waitText", "if", "repeat", "break",
     "call", "run", "focusWindow", "moveWindow", "setVar", "return",
+    "getVar",
 }
 declared = set(schema.STEP_TYPES.keys())
 check("엔진 지원 단계가 모두 등록됨", engine_steps <= declared,
