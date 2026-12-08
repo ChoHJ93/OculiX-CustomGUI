@@ -17,11 +17,13 @@ import graph_model
 import theme
 
 # 패널에 보이는 구역과 그 순서. 단계가 올라가면 여기에 더한다.
-SECTIONS = (graph_model.VARIABLES, graph_model.PARAMS, graph_model.LOCALS)
+SECTIONS = (graph_model.VARIABLES, graph_model.PARAMS, graph_model.OUTPUTS,
+            graph_model.LOCALS)
 
 SECTION_HINTS = {
     graph_model.VARIABLES: u"실행하는 동안 가족이 함께 쓰는 값",
     graph_model.PARAMS: u"이 매크로를 호출할 때 받는 값",
+    graph_model.OUTPUTS: u"호출한 쪽에 돌려주는 값",
     graph_model.LOCALS: u"이 매크로가 한 번 도는 동안만",
 }
 

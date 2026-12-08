@@ -1,0 +1,85 @@
+{
+  "name": "LookFor",
+  "version": 2,
+  "format": "graph",
+  "requires": "variables",
+  "params": [
+    {
+      "name": "wanted",
+      "type": "int",
+      "note": "찾을 숫자"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "found",
+      "type": "bool",
+      "note": "1~3 안에 있었는가"
+    }
+  ],
+  "entry": "n1",
+  "nodes": [
+    {
+      "type": "if",
+      "label": "1~3 안에 있는가",
+      "condition": {
+        "type": "all",
+        "conditions": [
+          {
+            "type": "paramCompare",
+            "param": "wanted",
+            "op": ">=",
+            "value": 1
+          },
+          {
+            "type": "paramCompare",
+            "param": "wanted",
+            "op": "<=",
+            "value": 3
+          }
+        ]
+      },
+      "id": "n1",
+      "ui": {
+        "x": 60,
+        "y": 60
+      }
+    },
+    {
+      "type": "return",
+      "label": "찾았다",
+      "values": {
+        "found": true
+      },
+      "id": "n2",
+      "ui": {
+        "x": 380,
+        "y": 40
+      }
+    },
+    {
+      "type": "return",
+      "label": "못 찾았다",
+      "values": {
+        "found": false
+      },
+      "id": "n3",
+      "ui": {
+        "x": 380,
+        "y": 180
+      }
+    }
+  ],
+  "links": [
+    {
+      "from": "n1",
+      "pin": "true",
+      "to": "n2"
+    },
+    {
+      "from": "n1",
+      "pin": "false",
+      "to": "n3"
+    }
+  ]
+}

@@ -1154,7 +1154,8 @@ def drop_call_io(macro, is_target, key, name):
     if not isinstance(macro, dict):
         return 0
     for node in macro.get("nodes") or []:
-        if not isinstance(node, dict) or node.get("type") != "call"                 or not is_target(node.get("macro")):
+        if not isinstance(node, dict) or node.get("type") != "call" \
+                or not is_target(node.get("macro")):
             continue
         field = "args" if key == PARAMS else "into"
         holder = node.get(field)

@@ -665,6 +665,27 @@ check(u"세 번 더한 것이 로그에 보인다",
       u"charNo: 2 -> 3" in out and u"charNo: 3 -> 0" in out, tail(out, 40))
 
 
+# =====================================================================
+section(u"14. 함께 배포하는 예제 '찾았는지 돌려주기'")
+
+_example = os.path.join(PROJECT, "Examples", "ReturnFound")
+shutil.copytree(_example, os.path.join(MACROS, "ReturnFound"))
+_example_nodes = []
+for _rel in ("macro.json", os.path.join("LookFor", "macro.json")):
+    _example_nodes.extend(json.loads(open(os.path.join(_example, _rel), "rb")
+                                     .read().decode("utf-8"))["nodes"])
+check(u"출력 예제에 입력을 보내는 노드가 없다",
+      all(n.get("type") in ("log", "call", "if", "return")
+          for n in _example_nodes))
+code, out = run(os.path.join(MACROS, "ReturnFound", "macro.json"))
+check(u"하위 매크로가 돌려준 출력을 부모가 변수에 받는다 (예제가 끝까지 돈다)",
+      code == 0 and u"2 는 찾았습니다" in out and u"9 는 못 찾았습니다" in out
+      and u"2 는 못 찾았습니다" not in out and u"9 는 찾았습니다" not in out,
+      tail(out, 60))
+check(u"받은 출력이 로그에 보인다",
+      u"받은 출력: found=" in out and u"found = " in out, tail(out, 60))
+
+
 print(u"\n" + u"=" * 60)
 print(u"passed %d / %d" % (len(PASS), len(PASS) + len(FAIL)))
 if FAIL:

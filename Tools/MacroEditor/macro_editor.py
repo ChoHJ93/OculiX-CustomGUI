@@ -132,6 +132,7 @@ RECENT_LIMIT = 10
 
 # 새 선언에 붙이는 이름의 앞부분 (뒤에 번호가 붙는다)
 _DECL_STEMS = {graph_model.PARAMS: "input", graph_model.VARIABLES: "var",
+               graph_model.OUTPUTS: "output",
                graph_model.LOCALS: "local"}
 
 # 호출 대상의 선언을 이 시간 동안은 파일을 보지 않고 그대로 쓴다 (call_decls)
@@ -188,13 +189,15 @@ SHORTCUT_HELP = u"""\
   [+ 추가]                    변수 / 입력 / 지역 변수 선언
   변수                         실행하는 동안 부모와 하위 매크로가 함께 읽고 쓰는 값
   입력                         이 매크로를 호출할 때 받는 값 (값을 넣을 수 없다)
+  출력                         호출한 쪽에 돌려주는 값. [돌려주기] 노드가 값을 정한다
   지역 변수                    이 매크로가 한 번 도는 동안만 쓰는 값
   변수 줄을 캔버스로 끌기      그 변수에 값을 넣는 노드 만들기 (우클릭 메뉴에도 있다)
   하위 매크로를 열었을 때      변수는 보기만. [부모 열기] 로 부모에서 고친다
   줄 클릭                      속성 패널에서 이름 / 타입 / 기본값 / 설명 고치기
   줄 우클릭                    위로 / 아래로 / 삭제
   이름을 바꾸면                이 매크로 안에서 쓰는 자리와 호출하는 매크로도 함께 고친다
-  편집 > 변수 추가 / 입력 추가  패널이 숨겨져 있어도 보이게 하고 하나 추가
+  편집 > 변수 / 입력 / 출력 추가  패널이 숨겨져 있어도 보이게 하고 하나 추가
+  호출 노드의 출력 줄 더블클릭  그 출력을 받아 둘 변수를 고르는 칸으로
 
 검사 결과의 노드 id (예: n12) 를 로그에서 누르면 그 노드로 이동합니다.
 """
@@ -402,6 +405,7 @@ class MacroEditorApp(object):
         # 호출 대상의 선언 캐시 (call_decls) 와, 속성 패널의 넘길 값 칸들
         self._decl_cache = {}
         self.call_arg_widgets = {}
+        self.call_into_widgets = {}
         # 0 보다 크면 mark_dirty 가 아무 일도 하지 않는다. 대화상자(매크로 설정,
         # 감시 설정, 조건 편집)가 값을 고치는 동안 올려 둔다. [취소] 하면 고친
         # 것을 되돌리므로, 그 사이의 수정이 수정 표시나 실행 취소 기록에 남으면 안 된다.
@@ -530,6 +534,8 @@ class MacroEditorApp(object):
                            command=lambda: self.add_decl(graph_model.VARIABLES))
         m_edit.add_command(label=u"입력 추가",
                            command=lambda: self.add_decl(graph_model.PARAMS))
+        m_edit.add_command(label=u"출력 추가",
+                           command=lambda: self.add_decl(graph_model.OUTPUTS))
         m_edit.add_separator()
         m_edit.add_command(label=u"복제", accelerator="Ctrl+D",
                            command=self.duplicate_step)
@@ -2797,6 +2803,7 @@ class MacroEditorApp(object):
         self._props_built = (None, -1)
         self.decl_widgets = {}
         self.call_arg_widgets = {}
+        self.call_into_widgets = {}
         for child in children:
             child.destroy()
 
@@ -3136,6 +3143,12 @@ class MacroEditorApp(object):
         elif ftype == "call_args":
             self._build_call_args(parent, row, target, changed)
 
+        elif ftype == "call_into":
+            self._build_call_into(parent, row, target, changed)
+
+        elif ftype == "return_values":
+            self._build_return_values(parent, row, target, changed)
+
         elif ftype == "text":
             widget = tk.Text(row, height=3, width=28, wrap="word")
             widget.insert("1.0", target.get(name, "") or "")
@@ -3255,8 +3268,11 @@ class MacroEditorApp(object):
     def forget_call_decls(self):
         self._decl_cache.clear()
 
-    def focus_call_arg(self, node_id, name):
-        """호출 노드를 고르고 속성 패널의 그 넘길 값 칸에 커서를 둔다."""
+    def focus_call_arg(self, node_id, name, output=False):
+        """호출 노드를 고르고 속성 패널의 그 넘길 값 칸에 커서를 둔다.
+
+        output 이 참이면 그 출력을 받을 변수를 고르는 칸이다.
+        """
         canvas = getattr(self, "canvas_view", None)
         if self.graph is None or canvas is None or self.graph.node(node_id) is None:
             return False
@@ -3264,6 +3280,15 @@ class MacroEditorApp(object):
         canvas = self.canvas_view
         canvas.set_selection([node_id], active=node_id)
         canvas.redraw()
+        if output:
+            entry = self.call_into_widgets.get(name)
+            if entry is None:
+                return False
+            try:
+                entry.focus_set()
+            except tk.TclError:
+                return False
+            return True
         entry = self.call_arg_widgets.get(name)
         if entry is None:
             return False
@@ -3379,6 +3404,184 @@ class MacroEditorApp(object):
             entry.bind("<FocusOut>", watched)
             entry.bind("<Return>", watched)
         type_combo.bind("<<ComboboxSelected>>", commit)
+
+    def _build_call_into(self, parent, row, node, changed):
+        """호출한 매크로의 출력을 어느 변수에 받을지 고른다.
+
+        칸은 대상 매크로의 출력 선언에서 만든다. 고를 수 있는 것은 값을 넣을
+        수 있는 이름(가족의 변수, 이 매크로의 지역 변수) 가운데 타입이 맞는 것.
+        아무것도 받지 않으면 노드에 `into` 를 남기지 않는다.
+        """
+        ttk.Label(row, text=u"").pack(side="left")
+        box = ttk.Frame(parent)
+        box.pack(fill="x", padx=(96, 0))
+        decls = self.call_decls(node.get("macro"))
+        if decls is None:
+            ttk.Label(box, text=u"대상 매크로를 먼저 고르세요",
+                      style="Dim.TLabel").pack(anchor="w")
+            return
+        outputs = [d for d in decls["outputs"] if d.get("name")]
+        current = node.get("into") if isinstance(node.get("into"), dict) else {}
+        if not outputs:
+            ttk.Label(box, text=u"이 매크로는 출력을 선언하지 않았습니다",
+                      style="Dim.TLabel").pack(anchor="w")
+        writable = graph_model.writable_types(self.macro.data,
+                                              self._family_data())
+        nothing = u"(받지 않음)"
+
+        def store(out, value):
+            into = node.get("into") if isinstance(node.get("into"), dict) else {}
+            if value:
+                if into.get(out) == value:
+                    return
+                into[out] = value
+                node["into"] = into
+            else:
+                if out not in into:
+                    return
+                del into[out]
+                if into:
+                    node["into"] = into
+                else:
+                    node.pop("into", None)
+            changed()
+
+        for decl in outputs:
+            out = decl["name"]
+            otype = decl.get("type")
+            names = sorted(n for n, t in writable.items()
+                           if graph_model.pin_compatible(otype, t))
+            line = ttk.Frame(box)
+            line.pack(fill="x", pady=2)
+            ttk.Label(line, text=u"%s (%s)" % (
+                out, graph_model.PARAM_TYPE_LABELS.get(otype, otype)),
+                width=18).pack(side="left")
+            combo = ttk.Combobox(line, values=[nothing] + names,
+                                 state="readonly")
+            have = current.get(out)
+            if have in names:
+                combo.current(names.index(have) + 1)
+            elif have:
+                combo.configure(state="normal")     # 사라졌거나 타입이 다른 이름
+                combo.set(have)
+            else:
+                combo.current(0)
+            combo.pack(side="left", fill="x", expand=True)
+            self.call_into_widgets[out] = combo
+
+            def on_pick(_e=None, out=out, combo=combo):
+                picked = combo.get()
+                combo.configure(state="readonly")
+                store(out, None if picked == nothing else picked)
+            combo.bind("<<ComboboxSelected>>", on_pick)
+        if outputs and not writable:
+            ttk.Label(box, text=u"받아 둘 변수가 없습니다. 변수 패널에서 변수나 "
+                                u"지역 변수를 먼저 선언하세요",
+                      style="Dim.TLabel").pack(anchor="w")
+
+        known = set(d["name"] for d in outputs)
+        for out in sorted(k for k in current.keys() if k not in known):
+            line = ttk.Frame(box)
+            line.pack(fill="x", pady=2)
+            ttk.Label(line, text=u"%s → %s (대상에 없는 출력)"
+                                 % (out, current[out]),
+                      style="Dim.TLabel").pack(side="left")
+            ttk.Button(line, text=u"지우기", width=7,
+                       command=lambda o=out: (store(o, None),
+                                              self.build_properties())
+                       ).pack(side="right")
+
+    def _build_return_values(self, parent, row, node, changed):
+        """돌려주기 노드가 출력마다 내보낼 값을 적는다.
+
+        칸은 이 매크로의 출력 선언에서 만든다. 비운 칸은 노드에 남기지 않고
+        (선언의 기본값이 나간다), 다 비면 `values` 자체를 없앤다.
+        """
+        ttk.Label(row, text=u"").pack(side="left")
+        box = ttk.Frame(parent)
+        box.pack(fill="x", padx=(96, 0))
+        outputs = [d for d in graph_model.declared(self.macro.data,
+                                                   graph_model.OUTPUTS)
+                   if d.get("name")]
+        current = node.get("values") if isinstance(node.get("values"), dict) \
+            else {}
+        if not outputs:
+            ttk.Label(box, text=u"이 매크로는 출력을 선언하지 않았습니다. "
+                                u"변수 패널의 출력 구역에서 [+ 추가] 를 누르세요",
+                      style="Dim.TLabel", wraplength=230,
+                      justify="left").pack(anchor="w")
+        scope_names = graph_model.scope_param_names(self.macro.data,
+                                                    self._family_data())
+        scope_refs = [u"$%s" % n for n in scope_names]
+        self.return_value_widgets = {}
+
+        def store(out, value, remove=False):
+            values = node.get("values") if isinstance(node.get("values"), dict) \
+                else {}
+            if remove:
+                if out not in values:
+                    return
+                del values[out]
+                if values:
+                    node["values"] = values
+                else:
+                    node.pop("values", None)
+            else:
+                if out in values and values[out] == value \
+                        and type(values[out]) is type(value):
+                    return
+                values[out] = value
+                node["values"] = values
+            changed()
+
+        for decl in outputs:
+            out = decl["name"]
+            otype = decl.get("type")
+            label = u"%s (%s)" % (out, graph_model.PARAM_TYPE_LABELS.get(
+                otype, otype))
+            line = ttk.Frame(box)
+            line.pack(fill="x", pady=2)
+            ttk.Label(line, text=label, width=18).pack(side="left")
+            var = tk.StringVar(value=self._value_to_text(current[out])
+                               if out in current else u"")
+            entry = ttk.Combobox(line, textvariable=var, values=scope_refs)
+            entry.pack(side="left", fill="x", expand=True)
+            self.return_value_widgets[out] = entry
+
+            def commit(_e=None, out=out, otype=otype, var=var):
+                text = var.get().strip()
+                if text == u"":
+                    store(out, None, remove=True)
+                    return
+                if text.startswith(u"$"):
+                    ref = text[1:].strip()
+                    if ref not in scope_names:
+                        self.status.set(
+                            u"'%s' 는 이 매크로에 없는 이름입니다 (쓸 수 있는 것: %s)"
+                            % (ref, u", ".join(scope_names) or u"없음"))
+                        return
+                    store(out, graph_model.param_ref(ref))
+                    return
+                try:
+                    store(out, graph_model.coerce_param(text, otype, out))
+                except graph_model.ParamError as exc:
+                    self.status.set(u"%s" % exc)
+            watched = self._watch_field(entry, lambda v=var: v.get(), commit)
+            entry.bind("<FocusOut>", watched)
+            entry.bind("<Return>", watched)
+            entry.bind("<<ComboboxSelected>>", watched)
+
+        known = set(d["name"] for d in outputs)
+        for out in sorted(k for k in current.keys() if k not in known):
+            line = ttk.Frame(box)
+            line.pack(fill="x", pady=2)
+            ttk.Label(line, text=u"%s = %s (선언에 없는 출력)"
+                                 % (out, self._value_to_text(current[out])),
+                      style="Dim.TLabel").pack(side="left")
+            ttk.Button(line, text=u"지우기", width=7,
+                       command=lambda o=out: (store(o, None, remove=True),
+                                              self.build_properties())
+                       ).pack(side="right")
 
     def _build_call_args(self, parent, row, node, changed):
         """호출 노드가 넘길 값을 편집한다.
@@ -4442,6 +4645,8 @@ class MacroEditorApp(object):
         trial[key][index]["name"] = new
         if graph_model.decl_names(trial, key).count(new) > 1:
             return u"같은 이름의 %s 이(가) 이미 있습니다: %s" % (label, new)
+        if key == graph_model.OUTPUTS:
+            return None             # 출력 이름은 읽는 이름들과 겹쳐도 된다
         if new in graph_model.loop_params(trial):
             return u"'%s' 는 반복 노드가 만드는 값의 이름입니다. 다른 이름을 쓰세요." % new
         quoted = u"'%s'" % new
@@ -4525,6 +4730,8 @@ class MacroEditorApp(object):
         if not name:
             return 0
         trial = copy.deepcopy(self.macro.data)
+        if key == graph_model.OUTPUTS:
+            return graph_model.rename_output_uses(trial, name, name + u"\u0001")
         return graph_model.rename_uses(trial, name, name + u"\u0001")
 
     def _decl_callers(self, key, name):
@@ -4657,7 +4864,9 @@ class MacroEditorApp(object):
                             % (len(callers), sum(n for _p, n in callers)))
                 callers = []            # 지울 때는 다른 파일을 고치지 않는다
             elif callers:
-                message += self._caller_notice(callers, u"넘기던 값을 지웁니다")
+                message += self._caller_notice(
+                    callers, u"받던 자리를 지웁니다"
+                    if key == graph_model.OUTPUTS else u"넘기던 값을 지웁니다")
             self._decl_busy = True
             try:
                 agreed = messagebox.askyesno(u"%s 삭제" % label, message,
@@ -4713,6 +4922,8 @@ class MacroEditorApp(object):
                     + self._caller_notice(
                         callers, u"쓰는 자리의 이름을 바꿉니다"
                         if key == graph_model.VARIABLES
+                        else u"받는 자리의 이름을 바꿉니다"
+                        if key == graph_model.OUTPUTS
                         else u"넘기는 값의 이름을 바꿉니다", key),
                     parent=self.root):
                 return False
@@ -4722,7 +4933,10 @@ class MacroEditorApp(object):
         decl["name"] = new
         inside = 0
         if old and not shared:
-            inside = graph_model.rename_uses(self.macro.data, old, new)
+            if key == graph_model.OUTPUTS:
+                inside = graph_model.rename_output_uses(self.macro.data, old, new)
+            else:
+                inside = graph_model.rename_uses(self.macro.data, old, new)
         self._decl_changed()
         if callers:
             self._apply_to_callers(callers, key, old, new)
@@ -4885,6 +5099,9 @@ class MacroEditorApp(object):
         if key == graph_model.PARAMS:
             hint(4, u"비워 두면 호출할 때 반드시 값을 넘겨야 합니다. "
                     u"참/거짓은 true 또는 false 로 적습니다.")
+        elif key == graph_model.OUTPUTS:
+            hint(4, u"돌려주기 노드가 값을 적지 않았을 때 나가는 값입니다. 비워 "
+                    u"두면 빈 값(0, 빈 글자, 거짓)이 나갑니다.")
         else:
             hint(4, u"실행을 시작할 때의 값입니다. 비워 두면 빈 값(0, 빈 글자, "
                     u"거짓)에서 시작합니다. 참/거짓은 true 또는 false 로 적습니다.")

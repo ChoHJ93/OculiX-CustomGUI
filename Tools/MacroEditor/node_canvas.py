@@ -326,10 +326,12 @@ class NodeCanvas(ttk.Frame):
         if node.get("type") != "call":
             return []
         decls = self.app.call_decls(node.get("macro"))
-        if not decls or not decls.get("params"):
+        if not decls or not (decls.get("params") or decls.get("outputs")):
             return []
         args = node.get("args")
         args = args if isinstance(args, dict) else {}
+        into = node.get("into")
+        into = into if isinstance(into, dict) else {}
         rows = []
         for param in decls["params"]:
             name = param.get("name")
@@ -343,10 +345,37 @@ class NodeCanvas(ttk.Frame):
                              self._value_text(param["default"]), "default"))
             else:
                 rows.append((name, param.get("type"), u"값 필요", "missing"))
+        # 출력 줄: "into" 변수에 받는다 / "out" 받지 않는다
+        for out in decls.get("outputs") or []:
+            name = out.get("name")
+            if not name:
+                continue
+            if into.get(name):
+                rows.append((name, out.get("type"), u"→ %s" % into[name], "into"))
+            else:
+                rows.append((name, out.get("type"), u"받지 않음", "out"))
         return rows
 
+    @staticmethod
+    def _rows_label(rows, collapsed):
+        outs = len([r for r in rows if r[3] in ("into", "out")])
+        ins = len(rows) - outs
+        if not collapsed:
+            return u"입력 · 출력" if ins and outs else (u"출력" if outs else u"입력")
+        parts = []
+        if ins:
+            parts.append(u"입력 %d개" % ins)
+        if outs:
+            parts.append(u"출력 %d개" % outs)
+        return u" · ".join(parts)
+
     def value_row_at(self, node_id, world_y):
-        """그 높이(월드 좌표)에 있는 값 줄의 이름. 값 줄이 아니면 None."""
+        """그 높이(월드 좌표)에 있는 **입력** 줄의 이름. 아니면 None."""
+        hit = self.value_row_hit(node_id, world_y)
+        return hit[1] if hit and hit[0] == "in" else None
+
+    def value_row_hit(self, node_id, world_y):
+        """그 높이의 값 줄 ("in" 입력 / "out" 출력, 이름). 값 줄이 아니면 None."""
         node = self.graph.node(node_id) if self.graph else None
         if node is None or self.values_collapsed(node):
             return None
@@ -354,11 +383,13 @@ class NodeCanvas(ttk.Frame):
         if not rows:
             return None
         pins = graph_model.exec_pins(node.get("type"))
-        top = self._pos(node)[1] + HEADER_H + max(1, len(pins)) * PIN_ROW_H             + COLLAPSE_H
+        top = (self._pos(node)[1] + HEADER_H
+               + max(1, len(pins)) * PIN_ROW_H + COLLAPSE_H)
         index = int((world_y - top) // VALUE_ROW_H)
         if world_y < top or not 0 <= index < len(rows):
             return None
-        return rows[index][0]
+        side = "out" if rows[index][3] in ("into", "out") else "in"
+        return side, rows[index][0]
 
     @staticmethod
     def _value_text(value):
@@ -662,7 +693,7 @@ class NodeCanvas(ttk.Frame):
                       text=(u"▶" if collapsed else u"▼"), fill=SUBTEXT,
                       font=font, tags=hit)
         c.create_text(x + 24 * zoom, cursor_y + fold_h / 2, anchor="w",
-                      text=(u"입력 %d개" % len(rows)) if collapsed else u"입력",
+                      text=self._rows_label(rows, collapsed),
                       fill=FAINT, font=font, tags=hit)
         cursor_y += fold_h
         if collapsed:
@@ -675,6 +706,23 @@ class NodeCanvas(ttk.Frame):
             # 줄마다 누를 판을 깔지 않는다 (항목 수가 그리는 시간이다).
             # 어느 줄을 눌렀는지는 높이로 계산한다 - value_row_at.
             row_tag = (tag, "node")
+            room = w - 36 * zoom
+            if kind in ("into", "out"):
+                # 출력 줄: 이름과 색 표시가 오른쪽, 받는 곳이 왼쪽
+                c.create_rectangle(x + w - 10 * zoom - box, mid - box,
+                                   x + w - 10 * zoom + box, mid + box,
+                                   fill=graph_model.data_type_color(ptype),
+                                   outline="", tags=row_tag)
+                label = self._fit(name, font, room * 0.5)
+                c.create_text(x + w - 20 * zoom, mid, anchor="e", text=label,
+                              fill=SUBTEXT, font=font, tags=row_tag)
+                used = self._text_width(label, font)
+                c.create_text(x + 10 * zoom, mid, anchor="w",
+                              text=self._fit(text, font, room - used - 8 * zoom),
+                              fill=TEXT if kind == "into" else FAINT,
+                              font=font, tags=row_tag)
+                cursor_y += row_h
+                continue
             c.create_rectangle(x + 10 * zoom - box, mid - box,
                                x + 10 * zoom + box, mid + box,
                                fill=graph_model.data_type_color(ptype),
@@ -685,7 +733,6 @@ class NodeCanvas(ttk.Frame):
                 shown, colour = u"( %s )" % text, FAINT
             else:
                 shown, colour = text, theme.WARN
-            room = w - 36 * zoom
             shown = self._fit(shown, font, room * 0.5)
             c.create_text(x + w - 10 * zoom, mid, anchor="e", text=shown,
                           fill=colour, font=font, tags=row_tag)
@@ -1097,10 +1144,10 @@ class NodeCanvas(ttk.Frame):
             return
         node_id = self._node_at(event)
         if node_id:
-            name = self.value_row_at(node_id, self.to_world(event.x, event.y)[1])
-            if name:
+            hit = self.value_row_hit(node_id, self.to_world(event.x, event.y)[1])
+            if hit:
                 # 값 줄 더블클릭 = 그 값을 고치는 칸으로 (몸통은 대상 매크로 열기)
-                self.app.focus_call_arg(node_id, name)
+                self.app.focus_call_arg(node_id, hit[1], output=hit[0] == "out")
                 return
             node = self.graph.node(node_id)
             if node is not None and node.get("type") == "call":

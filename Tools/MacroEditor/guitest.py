@@ -2670,9 +2670,9 @@ try:
     root.update_idletasks()
     _vv_plain = copy.deepcopy(app.macro.data)
 
-    check(u"패널에 변수·입력·지역 변수 구역이 있다",
+    check(u"패널에 변수·입력·출력·지역 변수 구역이 있다",
           sorted(app.var_panel.add_buttons)
-          == sorted(["variables", "params", "locals"]))
+          == sorted(["variables", "params", "outputs", "locals"]))
     app.var_panel.add_buttons["variables"].invoke()
     app.add_decl(graph_model.LOCALS)
     app.add_decl(graph_model.PARAMS)
@@ -2881,6 +2881,262 @@ finally:
     macro_editor.MACROS_DIR = _vv_saved_dir
     shutil.rmtree(_vv_tmp, ignore_errors=True)
     app.macro = model.Macro(graph_model.blank(u"변수 시험 끝"))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+
+
+section(u"변수 패널 - 출력, 돌려주기 노드, 출력 받기")
+
+# 출력은 호출한 쪽에 돌려주는 값이다. 돌려주기 노드가 값을 정하고, 호출 노드의
+# "출력 받기" 가 그것을 변수에 받아 둔다.
+_vo_tmp = tempfile.mkdtemp(prefix="outputs_")
+_vo_macros = os.path.join(_vo_tmp, "Macros")
+_vo_saved_dir = macro_editor.MACROS_DIR
+macro_editor.MACROS_DIR = _vo_macros
+_vo_asked = []
+_vo_errors = []
+_vo_orig_yes = macro_editor.messagebox.askyesno
+_vo_orig_err = macro_editor.messagebox.showerror
+macro_editor.messagebox.askyesno = \
+    lambda title, text=u"", **k: _vo_asked.append((title, text)) or True
+macro_editor.messagebox.showerror = \
+    lambda title, text=u"", **k: _vo_errors.append((title, text))
+
+
+def _vo_combos():
+    return [w for w in _vp_walk(app.prop_frame)
+            if isinstance(w, ttk_module.Combobox)]
+
+
+try:
+    check(u"돌려주기 노드가 등록돼 있다",
+          schema.step_label("return") == u"돌려주기"
+          and "return" in dict(schema.grouped_types()[u"값"]))
+    check(u"돌려주기 요약: 값이 있을 때 / 없을 때",
+          schema.summarize({"type": "return", "values": {"found": True}})
+          .endswith(u"found = 참")
+          and schema.summarize({"type": "return"}).endswith(u"여기서 끝"),
+          schema.summarize({"type": "return", "values": {"found": True}}))
+
+    # --- 출력을 선언하는 매크로 (하위 매크로)
+    _vo_parent = _vv_save(os.path.join(_vo_macros, "Fam"), dict(
+        graph_model.blank(u"Fam"),
+        variables=[{"name": "ok", "type": "bool"},
+                   {"name": "count", "type": "int"},
+                   {"name": "ratio", "type": "float"}],
+        locals=[{"name": "note", "type": "string"}],
+        nodes=[{"id": "n1", "type": "call", "macro": "./Look",
+                "ui": {"x": 0, "y": 0}}],
+        entry="n1", links=[]))
+    _vo_sub = _vv_save(os.path.join(_vo_macros, "Fam", "Look"), dict(
+        (k, v) for k, v in dict(
+            graph_model.blank(u"Look"),
+            params=[{"name": "wanted", "type": "int", "default": 1}]).items()
+        if k != "settings"))
+
+    app.macro = model.Macro.load(_vo_sub)
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    check(u"패널에 출력 구역이 있다", "outputs" in app.var_panel.add_buttons)
+    app.var_panel.add_buttons["outputs"].invoke()
+    root.update_idletasks()
+    check(u"[+ 추가] 가 출력을 하나 만든다",
+          app.macro.data.get("outputs") == [{"name": "output1", "type": "string"}]
+          and app.decl_selection == ("outputs", 0),
+          u"%r" % (app.macro.data.get("outputs"),))
+    check(u"속성 패널이 출력을 고치는 칸으로 바뀐다",
+          u"출력" in _all_labels(app.prop_frame)
+          and any(u"돌려주기 노드" in t for t in _all_labels(app.prop_frame)))
+    app.set_decl_type("outputs", 0, "bool")
+    check(u"출력 이름은 입력과 같아도 된다 (따로 노는 이름이다)",
+          app.rename_decl("outputs", 0, "wanted") is True and not _vo_errors)
+    app.rename_decl("outputs", 0, "found")
+    app.add_decl(graph_model.OUTPUTS)
+    del _vo_errors[:]
+    check(u"같은 이름의 출력은 둘 수 없다",
+          app.rename_decl("outputs", 1, "found") is False and len(_vo_errors) == 1)
+    app.set_decl_type("outputs", 1, "int")
+    app.rename_decl("outputs", 1, "seen")
+    root.update_idletasks()
+    check(u"출력 줄에 타입과 이름이 보인다",
+          app.var_panel.rows[("outputs", 0)].texts[:2] == (u"참/거짓", u"found")
+          and app.var_panel.rows[("outputs", 1)].texts[:2] == (u"정수", u"seen"),
+          u"%r" % (app.var_panel.rows[("outputs", 0)].texts,))
+
+    # 돌려주기 노드
+    _vo_ret = app.graph.add_node(schema.new_step("return"), 0, 0)
+    check(u"새 돌려주기 노드에는 빈 값 목록을 적지 않는다", "values" not in _vo_ret,
+          u"%r" % (_vo_ret,))
+    _vo_e, _vo_w = app.graph.validate(family=app._family_data(),
+                                      resolver=app.load_macro_data)
+    check(u"돌려주기 노드가 있으면 검사를 통과한다", not _vo_e, u"%r" % (_vo_e,))
+    app.on_node_selected(_vo_ret["id"])
+    root.update_idletasks()
+    check(u"돌려주기 칸은 이 매크로의 출력마다 하나씩이다",
+          sorted(app.return_value_widgets) == ["found", "seen"]
+          and "values" not in _vo_ret, u"%r" % (_vo_ret,))
+    check(u"돌려주기 칸은 이 매크로의 값을 목록으로 보여 준다",
+          u"$wanted" in list(app.return_value_widgets["seen"].cget("values")))
+    app.return_value_widgets["found"].insert(0, "true")
+    app.flush_property_edits()
+    check(u"출력 값은 출력의 타입으로 들어간다",
+          _vo_ret.get("values") == {"found": True}, u"%r" % (_vo_ret,))
+    app.return_value_widgets["seen"].insert(0, "abc")
+    app.flush_property_edits()
+    check(u"타입에 안 맞는 출력 값은 받지 않는다",
+          _vo_ret.get("values") == {"found": True} and u"숫자" in app.status.get(),
+          app.status.get())
+    app.return_value_widgets["seen"].delete(0, "end")
+    app.return_value_widgets["seen"].insert(0, "$wanted")
+    app.flush_property_edits()
+    check(u"$이름 을 고르면 그 값을 돌려준다",
+          _vo_ret["values"] == {"found": True, "seen": {"$param": "wanted"}},
+          u"%r" % (_vo_ret,))
+    app.return_value_widgets["found"].delete(0, "end")
+    app.flush_property_edits()
+    check(u"칸을 비우면 그 출력을 노드에서 뺀다",
+          _vo_ret["values"] == {"seen": {"$param": "wanted"}})
+    app.return_value_widgets["seen"].delete(0, "end")
+    app.flush_property_edits()
+    check(u"다 비우면 값 목록 자체를 남기지 않는다", "values" not in _vo_ret,
+          u"%r" % (_vo_ret,))
+    _vo_ret["values"] = {"found": True, "seen": 2}
+
+    check(u"출력 이름을 바꾸면 돌려주기 노드가 따라 바뀐다",
+          app.rename_decl("outputs", 1, "howMany") is True
+          and _vo_ret["values"] == {"found": True, "howMany": 2},
+          u"%r" % (_vo_ret,))
+    app.rename_decl("outputs", 1, "seen")
+    _vo_ret["values"]["gone"] = 1
+    _vo_e, _vo_w = app.graph.validate(family=app._family_data(),
+                                      resolver=app.load_macro_data)
+    check(u"선언에 없는 출력을 돌려주면 검사가 알린다",
+          any(u"gone" in line for line in _vo_e), u"%r" % (_vo_e,))
+    app.build_properties()
+    check(u"선언에 없는 출력 값은 따로 보여 주고 지울 수 있다",
+          any(u"선언에 없는 출력" in t for t in _all_labels(app.prop_frame)))
+    del _vo_ret["values"]["gone"]
+    app.macro.entry = _vo_ret["id"]
+    app.macro.data["entry"] = _vo_ret["id"]
+    app.macro.save()
+    app.forget_call_decls()
+    check(u"출력을 쓰는 매크로는 저장하면 requires 가 붙는다",
+          _vp_load(_vo_sub).get("requires") == "variables")
+
+    # --- 호출하는 쪽: 출력 줄과 출력 받기
+    app.macro = model.Macro.load(_vo_parent)
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    _vo_canvas = app.canvas_view
+    _vo_call = app.graph.node("n1")
+    _vo_rows = _vo_canvas.value_rows(_vo_call)
+    check(u"호출 노드에 입력 줄 다음에 출력 줄이 보인다",
+          [(r[0], r[3]) for r in _vo_rows]
+          == [("wanted", "default"), ("found", "out"), ("seen", "out")]
+          and _vo_rows[1][2] == u"받지 않음", u"%r" % (_vo_rows,))
+    check(u"접은 줄의 글자가 입력과 출력을 따로 센다",
+          _vo_canvas._rows_label(_vo_rows, True) == u"입력 1개 · 출력 2개"
+          and _vo_canvas._rows_label(_vo_rows, False) == u"입력 · 출력")
+    _vo_top = (_vo_canvas._pos(_vo_call)[1] + node_canvas.HEADER_H
+               + node_canvas.PIN_ROW_H * max(1, len(graph_model.exec_pins("call")))
+               + node_canvas.COLLAPSE_H)
+    check(u"출력 줄을 짚으면 출력으로 읽힌다",
+          _vo_canvas.value_row_hit("n1", _vo_top + node_canvas.VALUE_ROW_H * 1.5)
+          == ("out", "found")
+          and _vo_canvas.value_row_hit("n1", _vo_top + 2) == ("in", "wanted")
+          and _vo_canvas.value_row_at("n1", _vo_top + node_canvas.VALUE_ROW_H * 1.5)
+          is None)
+    _vo_before = copy.deepcopy(_vo_call)
+    check(u"출력 줄 더블클릭 = 출력 받기 칸으로",
+          app.focus_call_arg("n1", "found", output=True) is True
+          and sorted(app.call_into_widgets) == ["found", "seen"])
+    _vo_call.pop("args", None)
+    _vo_before.pop("args", None)
+    check(u"칸을 열기만 해서는 노드에 into 가 생기지 않는다",
+          "into" not in _vo_call, u"%r" % (_vo_call,))
+    check(u"받을 변수는 타입이 맞는 것만 고르게 한다 (정수는 실수 변수에도)",
+          list(app.call_into_widgets["found"].cget("values"))
+          == [u"(받지 않음)", "ok"]
+          and list(app.call_into_widgets["seen"].cget("values"))
+          == [u"(받지 않음)", "count", "ratio"],
+          u"%r" % (list(app.call_into_widgets["seen"].cget("values")),))
+    app.call_into_widgets["found"].current(1)
+    app.call_into_widgets["found"].event_generate("<<ComboboxSelected>>")
+    root.update()
+    check(u"변수를 고르면 into 에 적힌다",
+          _vo_call.get("into") == {"found": "ok"} and app.macro.dirty,
+          u"%r" % (_vo_call,))
+    check(u"출력 줄에 받는 변수가 보인다",
+          _vo_canvas.value_rows(_vo_call)[1][2:] == (u"→ ok", "into"))
+    _vo_e, _vo_w = app.graph.validate(family=app._family_data(),
+                                      resolver=app.load_macro_data)
+    check(u"출력을 받는 매크로가 검사를 통과한다", not _vo_e, u"%r" % (_vo_e,))
+    check(u"변수 이름을 바꾸면 받는 자리도 따라 바뀐다",
+          app.rename_decl("variables", 0, "isFound") is True
+          and _vo_call["into"] == {"found": "isFound"})
+    app.on_node_selected("n1")
+    root.update_idletasks()
+    app.call_into_widgets["found"].current(0)
+    app.call_into_widgets["found"].event_generate("<<ComboboxSelected>>")
+    root.update()
+    check(u"(받지 않음) 을 고르면 into 를 남기지 않는다", "into" not in _vo_call,
+          u"%r" % (_vo_call,))
+    _vo_call["into"] = {"found": "count"}
+    _vo_e, _vo_w = app.graph.validate(family=app._family_data(),
+                                      resolver=app.load_macro_data)
+    check(u"타입이 다른 변수에 받으면 검사가 알린다",
+          any(u"타입이 다릅니다" in line for line in _vo_e), u"%r" % (_vo_e,))
+    _vo_call["into"] = {"found": "isFound", "seen": "count"}
+    app.macro.save()
+
+    # --- 출력을 고치면 호출하는 쪽도 따라온다
+    app.macro = model.Macro.load(_vo_sub)
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    del _vo_asked[:]
+    check(u"출력 이름을 바꾸면 호출하는 매크로의 받는 자리도 고친다고 묻는다",
+          app.rename_decl("outputs", 0, "wasFound") is True
+          and len(_vo_asked) == 1 and u"받는 자리" in _vo_asked[0][1]
+          and u"1개(1군데)" in _vo_asked[0][1], u"%r" % (_vo_asked,))
+    check(u"호출하는 매크로의 into 가 새 이름을 쓴다",
+          _vp_load(_vo_parent)["nodes"][0]["into"]
+          == {"wasFound": "isFound", "seen": "count"},
+          u"%r" % (_vp_load(_vo_parent)["nodes"][0],))
+    del _vo_asked[:]
+    check(u"출력을 지우면 호출하는 쪽이 받던 자리도 지운다",
+          app.remove_decl("outputs", 1) is True and len(_vo_asked) == 1
+          and u"받던 자리" in _vo_asked[0][1]
+          and _vp_load(_vo_parent)["nodes"][0]["into"] == {"wasFound": "isFound"},
+          u"%r" % (_vo_asked,))
+    check(u"지운 출력을 돌려주던 값은 남고 검사가 알린다",
+          app.graph.node(_vo_ret["id"])["values"].get("seen") == 2
+          and any(u"seen" in line for line in app.graph.validate(
+              family=app._family_data(), resolver=app.load_macro_data)[0]))
+
+    # 메뉴
+    app.macro.dirty = False
+    app.macro = model.Macro(graph_model.blank(u"출력 메뉴"))
+    app.current_path = None
+    app.apply_mode()
+    _vo_labels = []
+    for _menu in [w for w in _vp_walk(app.root) if isinstance(w, tk.Menu)]:
+        for _j in range((_menu.index("end") or 0) + 1):
+            if _menu.type(_j) == "command":
+                _vo_labels.append(_menu.entrycget(_j, "label"))
+    check(u"편집 메뉴에 출력 추가가 있다", u"출력 추가" in _vo_labels)
+    check(u"도움말에 출력이 있다",
+          u"돌려주기" in macro_editor.SHORTCUT_HELP
+          and u"출력 줄 더블클릭" in macro_editor.SHORTCUT_HELP)
+finally:
+    macro_editor.messagebox.askyesno = _vo_orig_yes
+    macro_editor.messagebox.showerror = _vo_orig_err
+    macro_editor.MACROS_DIR = _vo_saved_dir
+    shutil.rmtree(_vo_tmp, ignore_errors=True)
+    app.macro = model.Macro(graph_model.blank(u"출력 시험 끝"))
     app.current_path = None
     app.apply_mode()
     app.macro.dirty = False
@@ -5066,6 +5322,32 @@ try:
     _ex_sub_errors, _w = app.graph.validate(family=app._family_data(),
                                             resolver=app.load_macro_data)
     check(u"변수 예제의 하위 매크로도 검사를 통과한다", not _ex_sub_errors,
+          u"%r" % (_ex_sub_errors,))
+
+    # 출력 예제
+    check(u"출력 예제가 열린다 (하위 매크로까지 복사된다)",
+          app.open_example("ReturnFound") is True
+          and os.path.isfile(os.path.join(_ex_macros, "ReturnFound",
+                                          "LookFor", "macro.json")))
+    _ex_errors, _ex_warnings = app.graph.validate(family=app._family_data(),
+                                                  resolver=app.load_macro_data)
+    check(u"출력 예제가 검사를 통과한다",
+          not _ex_errors and not app.check_call_targets(), u"%r" % (_ex_errors,))
+    check(u"출력 예제의 호출 노드에 받는 변수가 보인다",
+          [r[2:] for r in app.canvas_view.value_rows(app.graph.node("n2"))]
+          == [(u"2", "set"), (u"→ found", "into")],
+          u"%r" % (app.canvas_view.value_rows(app.graph.node("n2")),))
+    _ex_saved = copy.deepcopy(app.macro.data)
+    app.macro.save()
+    check(u"출력 예제는 저장해도 내용이 달라지지 않는다",
+          app.macro.data == _ex_saved)
+    app.open_macro_path(os.path.join(_ex_macros, "ReturnFound",
+                                     "LookFor", "macro.json"))
+    _ex_sub_errors, _w = app.graph.validate(family=app._family_data(),
+                                            resolver=app.load_macro_data)
+    check(u"출력 예제의 하위 매크로도 검사를 통과하고 출력이 패널에 보인다",
+          not _ex_sub_errors
+          and app.var_panel.rows[("outputs", 0)].texts[:2] == (u"참/거짓", u"found"),
           u"%r" % (_ex_sub_errors,))
 
     os.makedirs(os.path.join(_ex_macros, "NotExample"))

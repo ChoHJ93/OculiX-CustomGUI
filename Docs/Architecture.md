@@ -246,7 +246,7 @@ resolve_macro_ref → 하위 매크로 소유 검사(family_root, 파일 위치 
 | 값 핀으로 꺼낼 칸 | `PINNABLE`, `pinnable`, `validate_pins`, `pin_range_problem` |
 | 흐름 살펴보기 | `stale_reads`(호출을 거치지 않고 그 출력을 읽는 값 선), `ends_without_return` |
 | 트리 형식·requires | `tree_data_problems`, `REQUIRES`, `unknown_requires`, `uses_variables`, `stamp_requires` |
-| 이름 바꾸기 | `rename_decl`, `rename_uses`(한 매크로 안), `rename_call_io`(호출하는 쪽), `rename_output_uses`(돌려주기 노드) — 고치는 자리는 여기 한 곳에만 적는다 |
+| 이름 바꾸기 | `rename_decl`, `rename_uses`(한 매크로 안), `rename_call_io`(호출하는 쪽), `rename_output_uses`(돌려주기 노드), `drop_call_io` / `call_io_uses`(지워진 입력·출력을 호출하는 쪽에서 치우기) — 고치는 자리는 여기 한 곳에만 적는다 |
 | 조건 | `CONDITION_TYPES`, `_all_conditions`, `compare_params` |
 | 핀 | `EXEC_PINS`, `DEFAULT_PINS`, `FAIL_PIN`, `NO_FAIL_PIN`, `SKIP_PINS`, `LOOP_TYPES`, `exec_pins()`, `skip_pin()` |
 | 상한 | `DEFAULT_MAX_STEPS`, `DEFAULT_MAX_SECONDS`, `MAX_CALL_DEPTH` (엔진의 `HARD_ITERATION_CAP` 은 `macro_engine`) |
@@ -351,7 +351,7 @@ tkinter 콜백에서 난 예외는 `_on_callback_error` (`root.report_callback_e
 
 `schema` 의 필드 `type` 은 `build_field` 의 분기로 위젯이 된다.
 
-* 입력: `bool`, `choice`, `keycombo`, `macro_ref`, `param_name`, `var_name`(값을 넣을 수 있는 이름만), `var_value`(값 또는 `$이름`), `foreach`, `call_args`, `text`, 그 밖(`str`/`int`/`float` 등 한 줄 입력)
+* 입력: `bool`, `choice`, `keycombo`, `macro_ref`, `param_name`, `var_name`(값을 넣을 수 있는 이름만), `var_value`(값 또는 `$이름`), `foreach`, `call_args`, `call_into`(출력을 받을 변수), `return_values`(돌려주기 노드의 출력 값), `text`, 그 밖(`str`/`int`/`float` 등 한 줄 입력)
 * 집기 버튼 (`_add_field_buttons`): `image`, `point`, `points`, `rgb`, `region`,
   `screenpoint`(해상도 변환·화면 밖 경고 없이 찍은 그대로), `window`(창을 눌러 `title`/`windowClass`/`process` 채움)
 * 글자 ↔ 값 변환: `_value_to_text`, `_text_to_value` (`int`, `float`, `points`, `tolerance` …)

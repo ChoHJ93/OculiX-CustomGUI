@@ -324,6 +324,9 @@ STEP_TYPES = OrderedDict([
             {"name": "args", "type": "call_args", "label": u"넘길 값",
              "help": u"호출할 매크로가 선언한 입력에 넘길 값. "
                      u"칸은 대상 매크로의 선언을 읽어 자동으로 만들어진다"},
+            {"name": "into", "type": "call_into", "label": u"출력 받기",
+             "help": u"호출한 매크로가 돌려준 출력을 받아 둘 변수. 받지 않은 "
+                     u"출력은 버려진다"},
         ],
     }),
 
@@ -341,6 +344,15 @@ STEP_TYPES = OrderedDict([
              "help": u"더하기는 숫자 변수에만 쓴다. 지금 값에 더한다 (횟수 세기)"},
             {"name": "value", "type": "var_value", "label": u"값",
              "help": u"적어 둔 값. $이름 을 고르면 그 변수·입력의 지금 값을 넣는다"},
+        ],
+    }),
+    ("return", {
+        "label": u"돌려주기",
+        "group": u"값",
+        "fields": [
+            {"name": "values", "type": "return_values", "label": u"출력 값",
+             "help": u"이 매크로의 출력에 넣을 값. 여기서 매크로가 끝나고 호출한 "
+                     u"쪽으로 돌아간다. 비워 둔 출력은 선언의 기본값이 나간다"},
         ],
     }),
 ])
@@ -625,6 +637,10 @@ def summarize(step):
                                           shown, len(values))
     elif stype == "call":
         detail = step.get("macro") or u"(매크로 미지정)"
+    elif stype == "return":
+        values = step.get("values") if isinstance(step.get("values"), dict) else {}
+        detail = u", ".join(u"%s = %s" % (key, value_text(values[key]))
+                            for key in sorted(values.keys())) or u"여기서 끝"
     elif stype == "setVar":
         detail = u"%s %s %s" % (step.get("name") or u"(변수 미지정)",
                                 u"+=" if step.get("op") == "add" else u"=",

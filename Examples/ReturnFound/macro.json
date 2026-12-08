@@ -1,0 +1,185 @@
+{
+  "name": "출력 예제 - 찾았는지 돌려주기",
+  "version": 2,
+  "format": "graph",
+  "requires": "variables",
+  "settings": {
+    "screen": 0,
+    "defaultSimilarity": 0.9,
+    "defaultTimeout": 10,
+    "stepDelay": 0,
+    "maxSteps": 200,
+    "maxSeconds": 60
+  },
+  "variables": [
+    {
+      "name": "found",
+      "type": "bool",
+      "default": false,
+      "note": "하위 매크로가 돌려준 값을 받아 두는 곳"
+    }
+  ],
+  "entry": "n1",
+  "nodes": [
+    {
+      "type": "log",
+      "label": "시작 알림",
+      "message": "하위 매크로에 숫자를 넘기고, 찾았는지를 돌려받습니다. 이 매크로는 마우스와 키보드를 건드리지 않습니다.",
+      "id": "n1",
+      "ui": {
+        "x": 60,
+        "y": 60
+      }
+    },
+    {
+      "type": "call",
+      "label": "2 를 찾아 본다",
+      "macro": "./LookFor",
+      "args": {
+        "wanted": 2
+      },
+      "into": {
+        "found": "found"
+      },
+      "id": "n2",
+      "ui": {
+        "x": 60,
+        "y": 200
+      }
+    },
+    {
+      "type": "if",
+      "label": "찾았는가",
+      "condition": {
+        "type": "paramCompare",
+        "param": "found",
+        "op": "==",
+        "value": true
+      },
+      "id": "n3",
+      "ui": {
+        "x": 380,
+        "y": 200
+      }
+    },
+    {
+      "type": "log",
+      "label": "찾았을 때",
+      "message": "2 는 찾았습니다.",
+      "id": "n4",
+      "ui": {
+        "x": 700,
+        "y": 160
+      }
+    },
+    {
+      "type": "log",
+      "label": "못 찾았을 때",
+      "message": "2 는 못 찾았습니다.",
+      "id": "n5",
+      "ui": {
+        "x": 700,
+        "y": 300
+      }
+    },
+    {
+      "type": "call",
+      "label": "9 를 찾아 본다",
+      "macro": "./LookFor",
+      "args": {
+        "wanted": 9
+      },
+      "into": {
+        "found": "found"
+      },
+      "id": "n6",
+      "ui": {
+        "x": 60,
+        "y": 460
+      }
+    },
+    {
+      "type": "if",
+      "label": "찾았는가",
+      "condition": {
+        "type": "paramCompare",
+        "param": "found",
+        "op": "==",
+        "value": true
+      },
+      "id": "n7",
+      "ui": {
+        "x": 380,
+        "y": 460
+      }
+    },
+    {
+      "type": "log",
+      "label": "찾았을 때",
+      "message": "9 는 찾았습니다.",
+      "id": "n8",
+      "ui": {
+        "x": 700,
+        "y": 420
+      }
+    },
+    {
+      "type": "log",
+      "label": "못 찾았을 때",
+      "message": "9 는 못 찾았습니다.",
+      "id": "n9",
+      "ui": {
+        "x": 700,
+        "y": 560
+      }
+    }
+  ],
+  "links": [
+    {
+      "from": "n1",
+      "pin": "next",
+      "to": "n2"
+    },
+    {
+      "from": "n2",
+      "pin": "next",
+      "to": "n3"
+    },
+    {
+      "from": "n3",
+      "pin": "true",
+      "to": "n4"
+    },
+    {
+      "from": "n3",
+      "pin": "false",
+      "to": "n5"
+    },
+    {
+      "from": "n4",
+      "pin": "next",
+      "to": "n6"
+    },
+    {
+      "from": "n5",
+      "pin": "next",
+      "to": "n6"
+    },
+    {
+      "from": "n6",
+      "pin": "next",
+      "to": "n7"
+    },
+    {
+      "from": "n7",
+      "pin": "true",
+      "to": "n8"
+    },
+    {
+      "from": "n7",
+      "pin": "false",
+      "to": "n9"
+    }
+  ],
+  "lastSelected": "n2"
+}
