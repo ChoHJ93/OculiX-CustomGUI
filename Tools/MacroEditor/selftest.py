@@ -833,6 +833,27 @@ check("호출을 반드시 거치면 경고하지 않는다",
 check("고른 노드부터 실행: 그 노드가 호출 뒤면 값을 못 읽는다",
       len(graph_model.stale_reads(_straight, "n3")) == 1)
 
+_off = _copy.deepcopy(_straight)
+check("테스트 전제: 켜져 있으면 꺼 둔 노드 경고가 없다",
+      not any(u"꺼 둔" in m for m in graph_model.validate_data(_off)[1]))
+[n for n in _off["nodes"] if n["type"] == "call"][0]["enabled"] = False
+check("꺼 둔 호출의 출력을 읽는 값 선을 경고한다",
+      len([m for m in graph_model.validate_data(_off)[1] if u"꺼 둔" in m]) == 1,
+      "%s" % (graph_model.validate_data(_off)[1],))
+check("노드가 쓰는 값 이름을 모은다 (값 넣기, 호출, 조건, 돌려주기)",
+      graph_model.node_value_names(
+          {"type": "setVar", "name": "a", "value": {"$param": "b"}}) == ["a", "b"]
+      and graph_model.node_value_names(
+          {"type": "call", "args": {"x": {"$param": "c"}, "y": 1},
+           "into": {"out": "d"}}) == ["c", "d"]
+      and graph_model.node_value_names(
+          {"type": "if", "condition": {"type": "not", "condition": {
+              "type": "paramCompare", "param": "e", "op": "==", "value": 1}}})
+      == ["e"]
+      and graph_model.node_value_names(
+          {"type": "return", "values": {"o": {"$param": "f"}, "p": 2}}) == ["f"]
+      and graph_model.node_value_names({"type": "log", "message": "x"}) == [])
+
 _g1 = graph_model.Graph(_g([{"id": "n1", "type": "log", "message": "x"},
                            {"id": "n2", "type": "log", "message": "y"}]))
 _g1.connect_data("n1", "a", "n2", "b")

@@ -121,7 +121,9 @@ except Exception:
 PAUSE_LABEL = u"⏸ 일시정지 (F6)"
 
 # 검사 메시지 속의 노드 id ("n12"). 캔버스 표식과 로그의 바로가기에 쓴다.
-NODE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])n\d+(?![A-Za-z0-9_])")
+# 따옴표 안의 것('n3'), $n3, 점 뒤의 것(n1.n3)은 노드가 아니라 변수·핀의
+# 이름이다 - 변수 이름을 n3 이라고 지으면 엉뚱한 노드에 표식이 붙었다.
+NODE_ID_RE = re.compile(r"(?<![A-Za-z0-9_'.$])n\d+(?![A-Za-z0-9_'])")
 
 # 이 머리말로 시작하는 로그 줄은 편집기의 검사 결과다. 그 안의 노드 id 는
 # **지금 열린 매크로** 의 것이라 누르면 그 노드로 갈 수 있다. 실행 로그의
@@ -159,8 +161,8 @@ SHORTCUT_HELP = u"""\
 편집
   Ctrl+Z / Ctrl+Y             실행 취소 / 다시 실행
   Tab  또는 빈 곳 더블클릭     노드 추가 검색 (이름 몇 글자로 고르기)
-  Ctrl+F                      노드 찾기 (id, 이름, 내용으로)
-  Ctrl+C / Ctrl+V / Ctrl+D    노드 복사 / 붙여넣기 / 복제
+  Ctrl+F                      노드 찾기 (id, 이름, 내용, 변수 이름으로)
+  Ctrl+C / Ctrl+V / Ctrl+D    노드 복사 / 붙여넣기 / 복제 (노드 사이의 선과 값 선도 함께)
   Delete                      고른 노드 또는 연결 삭제
 
 노드 그래프
@@ -207,6 +209,8 @@ SHORTCUT_HELP = u"""\
   값 선 클릭 후 Delete        값 선 지우기. 꽂힌 입력 핀을 빈 곳으로 끌어 놓아도 빠진다
   선이 꽂힌 입력              적어 둔 값 대신 선의 값을 쓴다. 속성 패널에 [선 빼기] 가 나온다
   값 읽기 노드                실행되지 않는다. 실행 선을 이을 수 없고 값 핀만 있다
+  도구 > 노드 자동 정렬       값 읽기 노드를 그 값을 받는 노드 바로 위에 놓는다
+  호출 노드를 꺼 두면         그 출력을 읽는 값 선을 검사(F7)가 경고한다
 
 검사 결과의 노드 id (예: n12) 를 로그에서 누르면 그 노드로 이동합니다.
 """
@@ -717,7 +721,7 @@ class MacroEditorApp(object):
                           u"누르면 그 노드로 갑니다.")
         find_button = ttk.Button(bar, text=u"노드 찾기 (Ctrl+F)", command=self.open_node_finder)
         find_button.pack(side="left", padx=(6, 0))
-        tip(find_button, u"id, 이름, 내용으로 노드를 찾아 이동합니다 (Ctrl+F)")
+        tip(find_button, u"id, 이름, 내용, 변수 이름으로 노드를 찾아 이동합니다 (Ctrl+F)")
         entry_button = ttk.Button(bar, text=u"⌖ 시작 노드로 이동",
                                   command=self.goto_entry_node)
         entry_button.pack(side="left", padx=(6, 0))
@@ -4559,7 +4563,13 @@ class MacroEditorApp(object):
             title = u"%s  %s" % (node.get("id"),
                                  node.get("label")
                                  or schema.step_label(node.get("type")))
-            items.append((title, schema.summarize(node), node.get("id")))
+            detail = schema.summarize(node)
+            # 요약에 안 보이는 값 이름도 찾을 수 있게 한다 (받는 변수, $이름 등)
+            extra = [n for n in graph_model.node_value_names(node)
+                     if n not in detail]
+            if extra:
+                detail += u"  [값: %s]" % u", ".join(extra)
+            items.append((title, detail, node.get("id")))
         return items
 
     def reveal_node(self, node_id):
@@ -4577,7 +4587,7 @@ class MacroEditorApp(object):
             return None
         return widgets.SearchPalette(
             self.root, self.node_finder_items(), self.reveal_node,
-            hint=u"노드 찾기 - id, 이름, 내용  (Enter 이동, Esc 닫기)")
+            hint=u"노드 찾기 - id, 이름, 내용, 변수 이름  (Enter 이동, Esc 닫기)")
 
     # --------------------------------------------------------------- 도구
 

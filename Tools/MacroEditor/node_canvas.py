@@ -1809,8 +1809,10 @@ class NodeCanvas(ttk.Frame):
         except tk.TclError as exc:
             self.app.log_line(u"클립보드에 담지 못했습니다: %s" % exc, "err")
             return 0
-        self.app.log_line(u"노드 %d개 복사 (연결 %d개)"
-                          % (len(payload["nodes"]), len(payload["links"])), "ok")
+        wires = len(payload.get("dataLinks") or [])
+        self.app.log_line(u"노드 %d개 복사 (연결 %d개%s)"
+                          % (len(payload["nodes"]), len(payload["links"]),
+                             (u", 값 선 %d개" % wires) if wires else u""), "ok")
         return len(payload["nodes"])
 
     def paste_clipboard(self, at=None):
@@ -1853,7 +1855,27 @@ class NodeCanvas(ttk.Frame):
                           % (len(new_ids),
                              (u" (원본: %s)" % source) if source else u""), "ok")
         self._warn_pasted_calls(new_ids)
+        self._warn_pasted_names(new_ids)
         return new_ids
+
+    def _warn_pasted_names(self, node_ids):
+        """붙여넣은 노드가 쓰는 이름이 이 매크로에 없으면 알린다.
+
+        다른 매크로에서 가져온 값 넣기·값 읽기 노드는 그쪽의 변수를 가리킨다.
+        선언을 몰래 만들지 않는다 - 타입과 기본값을 모르기 때문이다.
+        """
+        self._scope = None
+        readable = self._scope_types()[0]
+        missing = []
+        for node_id in node_ids:
+            for name in graph_model.node_value_names(self.graph.node(node_id)):
+                if name not in readable and name not in missing:
+                    missing.append(name)
+        if missing:
+            self.app.log_line(
+                u"주의: 붙여넣은 노드가 이 매크로에 없는 값을 씁니다: %s — "
+                u"변수 패널에서 같은 이름으로 선언하거나 노드에서 다른 값을 "
+                u"고르세요" % u", ".join(missing), "err")
 
     def _warn_pasted_calls(self, node_ids):
         """붙여넣은 호출 노드가 여기서도 유효한지 기존 검사로 확인한다.
@@ -1922,7 +1944,12 @@ class NodeCanvas(ttk.Frame):
         return self.center_on_node(target)
 
     def auto_layout(self):
-        """시작 노드부터 폭 우선으로 훑어 열/행에 배치한다."""
+        """시작 노드부터 폭 우선으로 훑어 열/행에 배치한다.
+
+        값 읽기 노드는 실행 흐름에 없어서 따로 둔다: 그 값을 받는 노드의 바로
+        위에 쌓는다 (값을 어디에 쓰는지 한눈에 보이게). 받는 노드가 없으면
+        다른 떨어진 노드들과 함께 아래에 모은다.
+        """
         if self.graph is None or not self.graph.entry:
             return
         depth = {}
@@ -1939,17 +1966,33 @@ class NodeCanvas(ttk.Frame):
             for link in self.graph.outgoing(node_id):
                 queue.append((link.get("to"), d + 1))
 
-        rows = {}
+        readers = {}                     # 받는 노드 -> [값 읽기 노드]
+        placed = set()
+        for link in self.graph.data_links:
+            source = self.graph.node(link.get("from"))
+            if graph_model.is_pure(source) and link.get("to") in seen \
+                    and source["id"] not in placed:
+                placed.add(source["id"])
+                readers.setdefault(link.get("to"), []).append(source["id"])
+        reader_h = HEADER_H + PIN_ROW_H + PAD + 10
+
+        tops = {}                        # 열 -> 다음 노드를 놓을 y
         for node_id in order:
             d = depth[node_id]
-            row = rows.get(d, 0)
-            rows[d] = row + 1
-            self.graph.move_node(node_id, 60 + d * 280, 60 + row * 190)
+            top = tops.get(d, 60)
+            mine = readers.get(node_id, [])
+            for index, reader in enumerate(mine):
+                self.graph.move_node(reader, 60 + d * 280 - 30,
+                                     top + index * reader_h)
+            top += len(mine) * reader_h
+            self.graph.move_node(node_id, 60 + d * 280, top)
+            tops[d] = top + 190
 
         loose = 0
+        below = max([60] + list(tops.values()))
         for node in self.graph.nodes:
-            if node.get("id") not in seen:
-                self.graph.move_node(node["id"], 60, 60 + (len(rows) + loose) * 190)
+            if node.get("id") not in seen and node.get("id") not in placed:
+                self.graph.move_node(node["id"], 60, below + loose * 190)
                 loose += 1
 
         self.app.mark_dirty()

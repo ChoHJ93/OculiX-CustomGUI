@@ -3489,6 +3489,205 @@ finally:
     app.macro.dirty = False
 
 
+section(u"값 선과 기존 기능 - 복사, 꺼 둔 노드, 자동 정렬, 찾기")
+
+import nodeclip
+
+_db_tmp = tempfile.mkdtemp(prefix="datawire2_")
+_db_macros = os.path.join(_db_tmp, "Macros")
+_db_saved_dir = macro_editor.MACROS_DIR
+macro_editor.MACROS_DIR = _db_macros
+_db_logged = []
+_db_orig_log = app.log_line
+
+
+def _db_log(text, tag=None):
+    _db_logged.append((text, tag))
+    return _db_orig_log(text, tag) if tag else _db_orig_log(text)
+
+
+try:
+    app.log_line = _db_log
+    _db_sub = dict(graph_model.blank(u"Step"),
+                   params=[{"name": "slot", "type": "int", "default": 1}],
+                   outputs=[{"name": "seen", "type": "int"}])
+    _db_sub.pop("settings", None)
+    _db_parent = _vv_save(os.path.join(_db_macros, "Wire"), dict(
+        graph_model.blank(u"Wire"),
+        variables=[{"name": "count", "type": "int", "default": 2},
+                   {"name": "n3", "type": "int"}],
+        nodes=[{"id": "n1", "type": "call", "macro": "./Step",
+                "ui": {"x": 300, "y": 40}},
+               {"id": "n2", "type": "call", "macro": "./Step",
+                "into": {"seen": "n3"}, "ui": {"x": 620, "y": 40}},
+               {"id": "n3", "type": "log", "message": u"끝",
+                "ui": {"x": 900, "y": 40}},
+               {"id": "n4", "type": "getVar", "name": "count",
+                "ui": {"x": 20, "y": 400}},
+               {"id": "n5", "type": "getVar", "name": "count",
+                "ui": {"x": 20, "y": 500}}],
+        entry="n1",
+        links=[{"from": "n1", "pin": "next", "to": "n2"},
+               {"from": "n2", "pin": "next", "to": "n3"}],
+        dataLinks=[{"from": "n4", "out": "value", "to": "n1", "in": "slot"},
+                   {"from": "n1", "out": "seen", "to": "n2", "in": "slot"}]))
+    _vv_save(os.path.join(_db_macros, "Wire", "Step"), _db_sub)
+    _db_other = _vv_save(os.path.join(_db_macros, "Other"), dict(
+        graph_model.blank(u"Other"),
+        variables=[{"name": "count", "type": "int"}]))
+    _vv_save(os.path.join(_db_macros, "Other", "Step"), _db_sub)
+    _db_bare = _vv_save(os.path.join(_db_macros, "Bare"),
+                        graph_model.blank(u"Bare"))
+
+    app.macro = model.Macro.load(_db_parent)
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    _db_cv = app.canvas_view
+    _db_g = app.graph
+
+    # --- 복사 / 붙여넣기 / 복제
+    _db_cv.set_selection(["n1", "n2", "n4"], active="n1")
+    del _db_logged[:]
+    check(u"복사가 값 선 개수를 알린다",
+          _db_cv.copy_selection() == 3
+          and any(u"값 선 2개" in t for t, _g in _db_logged), u"%r" % (_db_logged,))
+    _db_payload = nodeclip.loads(_db_cv.canvas.clipboard_get())
+    check(u"꾸러미에 고른 노드 사이의 값 선이 담긴다",
+          sorted((l["from"], l["to"]) for l in _db_payload["dataLinks"])
+          == [("n1", "n2"), ("n4", "n1")], u"%r" % (_db_payload.get("dataLinks"),))
+    _db_new = _db_cv.paste_clipboard()
+    _db_map = dict(zip(["n1", "n2", "n4"], _db_new))
+    check(u"같은 매크로에 붙이면 값 선이 새 노드끼리 이어진다",
+          len(_db_new) == 3
+          and _db_g.data_source(_db_map["n1"], "slot")["from"] == _db_map["n4"]
+          and _db_g.data_source(_db_map["n2"], "slot")["from"] == _db_map["n1"]
+          and _db_g.data_source("n1", "slot")["from"] == "n4"
+          and len(_db_g.data_links) == 4, u"%r" % (_db_g.data_links,))
+    _db_cv._delete_nodes(_db_new)
+    check(u"붙인 노드를 지우면 그 값 선만 사라진다", len(_db_g.data_links) == 2)
+
+    _db_cv.set_selection(["n1", "n2"], active="n1")
+    _db_dup = _db_cv.duplicate_selection()
+    check(u"복제도 값 선을 함께 옮긴다 (밖에서 들어오던 선은 빼고)",
+          len(_db_dup) == 2
+          and _db_g.data_source(_db_dup[1], "slot")["from"] == _db_dup[0]
+          and _db_g.data_source(_db_dup[0], "slot") is None,
+          u"%r" % (_db_g.data_links,))
+    _db_cv._delete_nodes(_db_dup)
+
+    _db_cv.set_selection(["n1", "n2", "n4"], active="n1")
+    _db_cv.copy_selection()
+    app.macro.dirty = False
+    app.macro = model.Macro.load(_db_other)
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    del _db_logged[:]
+    _db_new = app.canvas_view.paste_clipboard()
+    check(u"다른 매크로에 붙여도 값 선이 살아 있다",
+          len(_db_new) == 3 and len(app.graph.data_links) == 2
+          and app.graph.data_source(_db_new[0], "slot")["from"] == _db_new[2],
+          u"%r" % (app.graph.data_links,))
+    _db_e, _db_w = app.graph.validate(family=app._family_data(),
+                                      resolver=app.load_macro_data)
+    check(u"붙인 쪽에 같은 이름의 변수가 있으면 받는 변수만 알린다",
+          any(u"n3" in t and u"없는 값" in t for t, _g in _db_logged)
+          and not any(u"count" in t and u"없는 값" in t for t, _g in _db_logged),
+          u"%r" % (_db_logged,))
+    app.macro.dirty = False
+    app.macro = model.Macro.load(_db_bare)
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    del _db_logged[:]
+    app.canvas_view.paste_clipboard()
+    check(u"변수가 없는 매크로에 붙이면 없는 이름을 알린다 (선언을 만들지 않는다)",
+          any(u"없는 값" in t and u"count" in t for t, _g in _db_logged)
+          and "variables" not in app.macro.data, u"%r" % (_db_logged,))
+    check(u"값 선이 없던 때의 꾸러미도 읽는다",
+          nodeclip.loads(_vp_json.dumps({"kind": nodeclip.KIND, "nodes": [
+              {"type": "log"}], "links": []}))["dataLinks"] == [])
+
+    # --- 꺼 둔 노드의 출력
+    app.macro.dirty = False
+    app.macro = model.Macro.load(_db_parent)
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    _db_cv = app.canvas_view
+    _db_g = app.graph
+    _db_e, _db_w = _db_g.validate(family=app._family_data(),
+                                  resolver=app.load_macro_data)
+    check(u"테스트 전제: 켜져 있을 때는 경고가 없다",
+          not _db_e and not any(u"꺼 둔" in w for w in _db_w), u"%r" % (_db_w,))
+    _db_cv._toggle("n1")
+    _db_e, _db_w = _db_g.validate(family=app._family_data(),
+                                  resolver=app.load_macro_data)
+    check(u"호출 노드를 끄면 그 출력을 읽는 값 선을 경고한다",
+          _db_g.node("n1").get("enabled") is False
+          and len([w for w in _db_w if u"꺼 둔" in w and u"n2" in w]) == 1,
+          u"%r" % (_db_w,))
+    _db_marks = app._mark_problem_nodes(_db_e, _db_w)
+    check(u"경고가 읽는 노드와 꺼 둔 노드에 표식으로 붙는다",
+          _db_marks.get("n1") == "warn" and _db_marks.get("n2") == "warn",
+          u"%r" % (_db_marks,))
+    _db_cv._toggle("n1")
+
+    # --- 변수 이름이 노드 id 처럼 생겼을 때
+    check(u"따옴표 안의 n3 은 노드가 아니다 (변수 이름이다)",
+          app._mark_problem_nodes(
+              [u"노드 n2: 출력 'seen' 를 받을 'n3' 는 값을 넣을 수 있는 변수가 "
+               u"아닙니다"], []) == {"n2": "err"})
+    check(u"$n3 과 핀 이름 n1.n3 도 노드가 아니다",
+          app._mark_problem_nodes(
+              [u"값 선 n1.n3 -> n2.slot: 타입이 다릅니다", u"$n3 을 읽습니다"], [])
+          == {"n1": "err", "n2": "err"})
+    check(u"평범한 노드 id 는 그대로 잡는다",
+          app._mark_problem_nodes([u"노드 n3: 메시지가 없습니다"],
+                                  [u"노드 n1, n2 를 확인하세요"])
+          == {"n3": "err", "n1": "warn", "n2": "warn"})
+    app._mark_problem_nodes([], [])
+
+    # --- 노드 찾기
+    _db_items = dict((node_id, (title, detail))
+                     for title, detail, node_id in app.node_finder_items())
+    check(u"노드 찾기에 값 읽기 노드의 변수 이름이 나온다",
+          u"count" in _db_items["n4"][1], u"%r" % (_db_items["n4"],))
+    check(u"노드 찾기에 출력을 받는 변수 이름이 나온다",
+          u"n3" in _db_items["n2"][1] and u"값:" in _db_items["n2"][1],
+          u"%r" % (_db_items["n2"],))
+    check(u"값 이름이 없는 노드의 찾기 글자는 그대로다",
+          _db_items["n3"][1] == schema.summarize(_db_g.node("n3")))
+
+    # --- 자동 정렬
+    _db_cv.auto_layout()
+    _db_pos = dict((n["id"], _db_cv._pos(n)) for n in _db_g.nodes)
+    check(u"자동 정렬: 실행 노드는 예전처럼 열로 놓인다",
+          _db_pos["n2"] == (340.0, 60.0) and _db_pos["n3"] == (620.0, 60.0)
+          and _db_pos["n1"][0] == 60.0, u"%r" % (_db_pos,))
+    check(u"자동 정렬: 값 읽기 노드는 받는 노드 바로 위에 놓인다",
+          _db_pos["n4"][1] < _db_pos["n1"][1]
+          and abs(_db_pos["n4"][0] - _db_pos["n1"][0]) <= 40
+          and _db_pos["n4"][1] + _db_cv.node_height(_db_g.node("n4"))
+          <= _db_pos["n1"][1], u"%r" % (_db_pos,))
+    check(u"자동 정렬: 어디에도 안 꽂힌 값 읽기 노드는 아래에 모은다",
+          _db_pos["n5"][1] > _db_pos["n1"][1] + 100, u"%r" % (_db_pos,))
+    _db_rects = [_db_cv.node_rect(n) for n in _db_g.nodes]
+    check(u"자동 정렬 뒤에 노드가 겹치지 않는다",
+          not [1 for i, a in enumerate(_db_rects) for b in _db_rects[i + 1:]
+               if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]],
+          u"%r" % (_db_rects,))
+finally:
+    app.log_line = _db_orig_log
+    macro_editor.MACROS_DIR = _db_saved_dir
+    shutil.rmtree(_db_tmp, ignore_errors=True)
+    app.macro = model.Macro(graph_model.blank(u"값 선 시험 2 끝"))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+
+
 section(u"반복 - 횟수와 조건은 한쪽만")
 
 # 새 반복 노드에는 기본값 times 가 들어 있다. 조건을 골랐는데 times 가 남으면

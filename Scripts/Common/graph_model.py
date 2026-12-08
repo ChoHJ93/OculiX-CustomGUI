@@ -760,6 +760,14 @@ def validate_data(macro, family=None, resolver=None):
                           % (where, PARAM_TYPE_LABELS.get(stype, stype),
                              PARAM_TYPE_LABELS.get(dtype, dtype)))
 
+    for link in data_links(macro):
+        src = nodes.get(link.get("from"))
+        if src is not None and src.get("type") == "call" \
+                and src.get("enabled") is False and link.get("to") in nodes:
+            warnings.append(
+                u"노드 %s 는 꺼 둔 호출 노드 %s 의 출력 '%s' 를 읽습니다. 꺼 둔 "
+                u"노드는 실행되지 않아 값이 없으므로, 그 자리에서 실패합니다"
+                % (link.get("to"), link.get("from"), link.get("out")))
     for link in stale_reads(macro):
         warnings.append(
             u"노드 %s 는 호출 노드 %s 의 출력 '%s' 를 읽는데, 그 호출을 거치지 "
@@ -1064,6 +1072,41 @@ def _rename_refs(holder, old, new):
                 holder[key] = param_ref(new)
                 count += 1
     return count
+
+
+def node_value_names(node):
+    """노드가 이름으로 읽거나 쓰는 값들 (변수·입력·지역 변수·반복 변수). 순서 유지."""
+    found = []
+
+    def add(name):
+        if name and name not in found:
+            found.append(name)
+
+    def refs(holder):
+        if isinstance(holder, dict):
+            for key in sorted(holder.keys()):
+                if is_param_ref(holder[key]):
+                    add(holder[key].get(PARAM_REF))
+
+    if not isinstance(node, dict):
+        return found
+    ntype = node.get("type")
+    if ntype in ("setVar", "getVar"):
+        add(node.get("name"))
+    if ntype == "setVar":
+        refs({"value": node.get("value")})
+    if ntype == "return":
+        refs(node.get("values"))
+    if ntype == "call":
+        refs(node.get("args"))
+        into = node.get("into")
+        if isinstance(into, dict):
+            for key in sorted(into.keys()):
+                add(into[key])
+    for cond in _all_conditions(node):
+        if cond.get("type") == "paramCompare":
+            add(cond.get("param"))
+    return found
 
 
 def rename_uses(macro, old, new):

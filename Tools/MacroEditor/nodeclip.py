@@ -9,7 +9,12 @@ u"""노드 복사 / 붙여넣기 - 클립보드에 담기는 꾸러미와 그것
 노드 id
     붙여넣는 그래프에 이미 같은 id 가 있을 수 있으니 전부 새로 발급하고,
     꾸러미 안의 연결도 새 id 로 고쳐 잇는다. 고른 노드 **사이**의 연결만
-    담기므로 바깥으로 나가던 연결은 따라오지 않는다.
+    담기므로 바깥으로 나가던 연결은 따라오지 않는다. 값 선도 같다.
+
+변수 이름
+    값 넣기·값 읽기 노드와 `$이름` 은 그 매크로(가족)의 선언을 가리킨다. 다른
+    매크로에 붙이면 그 이름이 없을 수 있다. 여기서 선언을 만들어 주지 않는다 -
+    붙여넣은 뒤 `node_canvas` 가 없는 이름을 로그에 알린다.
 
 이미지
     이미지 이름은 매크로 폴더 기준의 상대 이름이다. 다른 매크로에 붙이면
@@ -63,6 +68,9 @@ def pack(graph, node_ids, source_dir=None, source_name=None):
         "nodes": [copy.deepcopy(graph.node(i)) for i in ids],
         "links": [copy.deepcopy(l) for l in graph.links
                   if l.get("from") in inside and l.get("to") in inside],
+        # 값 선도 실행 선과 같다: 고른 노드 사이의 것만 담는다
+        "dataLinks": [copy.deepcopy(l) for l in graph.data_links
+                      if l.get("from") in inside and l.get("to") in inside],
     }
 
 
@@ -92,6 +100,9 @@ def loads(text):
     links = data.get("links")
     if not isinstance(links, list):
         data["links"] = []
+    # 값 선이 없던 때의 꾸러미에는 이 칸이 없다
+    if not isinstance(data.get("dataLinks"), list):
+        data["dataLinks"] = []
     return data
 
 
@@ -276,5 +287,17 @@ def paste(graph, payload, at=None, offset=(30, 30), image_map=None):
         except graph_model.GraphError:
             # 핀 이름이 없는 노드 종류로 바뀐 오래된 꾸러미. 노드는 살리고
             # 연결만 버린다 - 통째로 실패시키는 것보다 고치기 쉽다.
+            continue
+
+    for link in payload.get("dataLinks") or []:
+        if not isinstance(link, dict):
+            continue
+        from_id = remap.get(link.get("from"))
+        to_id = remap.get(link.get("to"))
+        if not from_id or not to_id or not link.get("out") or not link.get("in"):
+            continue
+        try:
+            graph.connect_data(from_id, link.get("out"), to_id, link.get("in"))
+        except graph_model.GraphError:
             continue
     return new_ids

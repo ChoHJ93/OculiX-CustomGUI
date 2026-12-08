@@ -73,7 +73,7 @@
 | `schema.py` | 노드·조건의 **편집기용 정의표** (`STEP_TYPES`, `CONDITION_TYPES`, `COMMON_FIELDS`). 폼 생성과 노드 요약 글(`summarize`)이 이 표를 쓴다 |
 | `model.py` | `Macro`: 파일 로드/저장, 트리 형식 경로 조작, 이미지 누락·위험 검사. tkinter 비의존 |
 | `runner.py` | java 실행 (`Job`), 일시정지 신호 파일, `resume.json` 읽기, 영역 캡처·픽셀 읽기 보조 실행 |
-| `nodeclip.py` | 노드 복사 꾸러미: id 재발급, 이미지 따라 복사, 이름 충돌 처리 |
+| `nodeclip.py` | 노드 복사 꾸러미: id 재발급, 이미지 따라 복사, 이름 충돌 처리. 고른 노드 **사이**의 실행 선(`links`)과 값 선(`dataLinks`)을 함께 옮긴다. 변수 선언은 옮기지 않는다 — 붙인 뒤 캔버스(`_warn_pasted_names`)가 없는 이름을 알린다 |
 | `docking.py` | 4영역 패널 도킹. 영역 안 순서 바꾸기(`move_panel(key, area, index)`, `shift_panel`), 숨기기(`hide_panel` / `show_panel`, 숨긴 패널도 화면에 붙이지 않는 틀에 **짓기는 한다** — 앱의 위젯 참조가 깨지지 않게), 크기 유지(`_capture` → `_ratios_from_shares`). 레이아웃이 바뀌면 패널을 **다시 짓는다** (`save_state`/`restore_state`). 분할선은 끄는 동안 안내선만 옮기고 멈추거나 놓을 때 배치한다 — Tk 는 위젯 100여 개를 다시 배치하는 데 0.1~0.25초가 걸려서(실측) 움직임마다 배치하면 커서를 못 따라온다 |
 | `project_panel.py` | Macros 폴더 트리와 이미지 미리보기 |
 | `imagepicker.py` / `keypicker.py` / `pickers.py` | 이미지 고르기 / 키 조합 고르기 / 화면에서 좌표·색·영역 집기 오버레이 |
@@ -246,6 +246,7 @@ resolve_macro_ref → 하위 매크로 소유 검사(family_root, 파일 위치 
 | 값 핀으로 꺼낼 칸 | `PINNABLE`, `pinnable`, `validate_pins`, `pin_range_problem` |
 | 흐름 살펴보기 | `stale_reads`(호출을 거치지 않고 그 출력을 읽는 값 선), `ends_without_return` |
 | 트리 형식·requires | `tree_data_problems`, `REQUIRES`, `unknown_requires`, `uses_variables`, `stamp_requires` |
+| 노드가 쓰는 값 이름 | `node_value_names(node)` — 노드 찾기(Ctrl+F)와 붙여넣기 뒤의 "없는 이름" 알림이 쓴다 |
 | 이름 바꾸기 | `rename_decl`, `rename_uses`(한 매크로 안), `rename_call_io`(호출하는 쪽), `rename_output_uses`(돌려주기 노드), `drop_call_io` / `call_io_uses`(지워진 입력·출력을 호출하는 쪽에서 치우기) — 고치는 자리는 여기 한 곳에만 적는다 |
 | 조건 | `CONDITION_TYPES`, `_all_conditions`, `compare_params` |
 | 핀 | `EXEC_PINS`, `DEFAULT_PINS`, `FAIL_PIN`, `NO_FAIL_PIN`, `SKIP_PINS`, `LOOP_TYPES`, `exec_pins()`, `skip_pin()` |
@@ -392,6 +393,8 @@ tkinter 콜백에서 난 예외는 `_on_callback_error` (`root.report_callback_e
 * 한 번 그리는 동안의 값 줄과 "선이 꽂힌 입력" 집합은 `_frame` 에 기억한다 (그리는 중이 아니면 None 이라
   늘 새로 계산한다). 값 선마다 양 끝 노드의 값 줄을 다시 만들면 선 수 × 줄 수가 된다.
   실측(2026-12-08, 호출 200개·값 줄 800개·값 선 199개): 캐시 전 36.7ms, 후 15.8ms (값 선 없을 때 14.6ms).
+* `auto_layout` 은 실행 선을 따라 열로 놓고, 값 읽기 노드는 그 값을 받는 노드의 바로 위에 쌓는다
+  (어디에도 안 꽂힌 것은 떨어진 노드들과 함께 아래). 값 읽기 노드가 없는 그래프의 결과는 예전과 같다.
 
 ---
 
