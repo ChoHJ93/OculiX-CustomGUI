@@ -11,8 +11,8 @@ description: 이 프로젝트의 테스트(selftest, guitest, scaletest, graphte
 
 | 고친 곳 | 돌릴 것 |
 |---|---|
-| `graph_model.py` | `selftest` → `guitest` → `graphtest` |
-| `macro_engine.py`, `RunMacro.py`, `window_util.py`, `pixel_util.py` | `graphtest` (해상도 관련이면 `scaletest` 도) |
+| `graph_model.py` | `selftest` → `guitest` → `datatest` → `graphtest` |
+| `macro_engine.py`, `RunMacro.py`, `window_util.py`, `pixel_util.py` | `datatest` → `graphtest` (해상도 관련이면 `scaletest` 도) |
 | `scale_runtime.py`, `Transform` | `selftest` → `scaletest` |
 | `schema.py`, `model.py`, `history.py`, `paths.py`, `envcheck.py` | `selftest` → `guitest` |
 | 편집기 UI (`macro_editor.py`, `node_canvas.py`, `docking.py`, `widgets.py` …) | `guitest` (+ 눈으로 확인은 `editor-ui-check` skill) |
@@ -21,6 +21,7 @@ description: 이 프로젝트의 테스트(selftest, guitest, scaletest, graphte
 python Tools\MacroEditor\selftest.py     # 즉시 끝난다. GUI 없음
 python Tools\MacroEditor\guitest.py      # 10초 안팎. 창을 띄우지 않는다
 python Tools\MacroEditor\scaletest.py    # 분 단위 (사례마다 JVM 을 띄운다). 입력은 보내지 않는다
+python Tools\MacroEditor\datatest.py     # 2분 안팎. 변수·출력·값 선. 입력은 보내지 않는다
 python Tools\MacroEditor\graphtest.py    # 가장 길다. 실제 입력을 보낸다 - 백그라운드로 돌린다
 ```
 
@@ -54,7 +55,7 @@ Select-String -Path $env:TEMP\guitest.txt -Pattern 'FAIL|Traceback|passed'
    ```
    (`Start-Process -WindowStyle Hidden` 으로 띄우면 폼까지 숨는다.) 끝나면 내가 띄운 창만 `WM_CLOSE` 로 닫는다.
 
-`scaletest` 는 입력을 보내지 않으므로 게임이 켜져 있어도 된다.
+`scaletest` 와 `datatest` 는 입력을 보내지 않으므로 게임이 켜져 있어도 된다.
 
 ## 3. 결과 판정
 

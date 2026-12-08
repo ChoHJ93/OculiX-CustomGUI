@@ -89,7 +89,7 @@
 | `envcheck.py` | 실행 환경 점검 (`run_checks`: Python, Java, JAR, 프로젝트 파일, 화면보호기, 권한)과 점검 창 (`show`). 읽기만 한다 |
 | `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`). tkinter 비의존 |
 | `widgets.py` | 공용 위젯: `Tooltip`/`tip`, `MenuBar`(다크 메뉴 막대), `SearchPalette`+`filter_items`, `dark_titlebar` |
-| `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` | 테스트. 9절 참조 |
+| `selftest.py` `guitest.py` `graphtest.py` `scaletest.py` `datatest.py` | 테스트. 9절 참조 |
 | `testdata\Example\` | 테스트가 읽는 매크로와 이미지 (트리 형식 예제, `never_matches.png`). 사용자의 `Macros\` 대신 이것을 쓴다 |
 
 ### 배포에 딸린 것
@@ -147,7 +147,7 @@ RunMacro.main()
 | 이름 | 역할 |
 |---|---|
 | `Engine` | 트리 형식 실행기이자 **모든 말단 동작의 구현**. `_dispatch()` 가 노드 종류별 분기. 조건 평가 `evaluate()`, 대상 찾기 `_target()`, OCR, settle |
-| `GraphEngine(Engine)` | 그래프 흐름. `_run_chain`, `_run_call`, `_run_loop`, `_run_foreach`, 예산 `_spend`, 실패 `_on_failure`, 재개 프레임 |
+| `GraphEngine(Engine)` | 그래프 흐름. `_run_chain`, `_run_call`, `_run_loop`, `_run_foreach`, 예산 `_spend`, 실패 `_on_failure`, 재개 프레임. 값: `_scope`, `_literal`, `_pin_value`, `_with_pins`, `_set_var`, `_do_return`, `_take_outputs`, 값 오류 `_DataError` → `_data_failed` |
 | `WatchManager` / `_Handler` | 감시 매크로 목록(호출 단계마다 한 겹 `scopes`)과 확인 `tick()`. 루트 엔진 하나가 소유 |
 | `PAUSE` (`PauseGate`) | 일시정지 신호 파일 확인. **프로세스 전역** |
 | `SCALE` (`scale_runtime.ScaleState`) | 해상도 대응 상태. **프로세스 전역**, 실행 하나에 기준 하나 |
@@ -194,6 +194,22 @@ call                 _run_call → next 핀
 * 좌표: `_map_point`(해상도 대응이면 `Transform.point`).
 * 검색 영역: `_make_region` (노드 region → settings.searchRegion → 화면 전체).
 
+### 변수와 값 (`GraphEngine`)
+
+* 변수는 가족마다 한 벌이다 (`root.var_store[가족 폴더]`). 하위 매크로는 `base_dir` 이 부모 폴더라 같은 칸을 본다.
+  엔진을 만들 때 그 가족이 호출 사슬에 없으면(`root.family_active`) 기본값으로 다시 채운다 — 다른 가족은
+  들어올 때마다 기본값에서 시작한다.
+* 지역 변수(`self.locals`)·출력(`self.outputs`)·호출 노드가 받아 둔 출력(`self.node_outputs`)은 엔진 인스턴스의 것이다.
+* 값은 `_scope()` 로 읽는다 (변수 < 입력·반복 변수 < 지역 변수. 이름이 겹치면 검사에서 오류라 순서는 뜻이 없다).
+* 값 선은 받는 쪽이 실행될 때 `_pin_value` 가 거슬러 읽는다. `_with_pins` 는 값 핀을 꺼낸 칸을 채운 **노드 사본**을
+  만든다 (매크로 데이터는 바꾸지 않는다).
+* 값을 구하지 못하면 `_DataError`. `_attempt` 는 이것을 삼키지 않고 올리고, `_run_chain` 이 `_data_fault` 를 세워
+  `_fail_step` 에 넘긴다 — 실패 핀은 쓰되 `onFail=continue` 는 무시한다.
+* 감시 본체는 `locked`(본 흐름의 가족들)를 받고, 호출된 엔진이 그대로 물려받는다. 잠긴 가족의 변수는 쓰지 못한다.
+* 이어서 실행: `_vars_to_save`(가족의 상대 이름별), `_with_states`(프레임에 지역 변수·받아 둔 출력) → `_restore_vars`,
+  `_restore_frame`. 숨기기로 한 값(`secrets`)은 로그에 `_show` 로 가려 찍고 파일에 넣지 않는다.
+* `caller` 는 이 엔진을 부른 엔진이다. `_with_states` 가 호출 사슬을 거슬러 오를 때 쓴다.
+
 ### 호출 (`GraphEngine._run_call`)
 
 ```text
@@ -225,6 +241,11 @@ resolve_macro_ref → 하위 매크로 소유 검사(family_root, 파일 위치 
 |---|---|
 | 매개변수 | `PARAM_TYPES`, `declared_params`, `coerce_param`, `validate_params`, `bind_params`, `resolve_args`, `PARAM_REF`(`{"$param": 이름}`) |
 | forEach | `foreach_spec`, `loop_params`, `validate_foreach`, `foreach_values` |
+| 변수·출력·값 선 | `VARIABLES` `OUTPUTS` `LOCALS` `DATA_LINKS`, `declared`, `decl_types`, `initial_values`, `readable_types` / `writable_types`(이름 범위), `validate_decls`, `validate_names`, `validate_data`(검사의 입구), `pin_compatible`, `data_inputs` / `data_outputs`(노드의 값 핀), `DATA_TYPE_COLORS`, `PURE_TYPES`, `secret_names` |
+| 값 핀으로 꺼낼 칸 | `PINNABLE`, `pinnable`, `validate_pins`, `pin_range_problem` |
+| 흐름 살펴보기 | `stale_reads`(호출을 거치지 않고 그 출력을 읽는 값 선), `ends_without_return` |
+| 트리 형식·requires | `tree_data_problems`, `REQUIRES`, `unknown_requires`, `uses_variables`, `stamp_requires` |
+| 이름 바꾸기 | `rename_decl`, `rename_uses`(한 매크로 안), `rename_call_io`(호출하는 쪽), `rename_output_uses`(돌려주기 노드) — 고치는 자리는 여기 한 곳에만 적는다 |
 | 조건 | `CONDITION_TYPES`, `_all_conditions`, `compare_params` |
 | 핀 | `EXEC_PINS`, `DEFAULT_PINS`, `FAIL_PIN`, `NO_FAIL_PIN`, `SKIP_PINS`, `LOOP_TYPES`, `exec_pins()`, `skip_pin()` |
 | 상한 | `DEFAULT_MAX_STEPS`, `DEFAULT_MAX_SECONDS`, `MAX_CALL_DEPTH` (엔진의 `HARD_ITERATION_CAP` 은 `macro_engine`) |
@@ -414,6 +435,7 @@ tkinter 콜백에서 난 예외는 `_on_callback_error` (`root.report_callback_e
 | `selftest.py` | 스키마·데이터 모델·검증 규칙·변환 계산 (GUI 없음) | 없음 | 아니오 |
 | `guitest.py` | 편집기 코드 경로. 위젯 생성 함수를 직접 부름 (창은 띄우지 않음) | tkinter | 아니오 |
 | `scaletest.py` | 해상도 대응. RunMacro 를 `--simulate-*` 로 실제 실행 | Java + OculiX | **아니오** (게임 켜 둬도 됨) |
+| `datatest.py` | 변수·입력·출력·값 선. RunMacro 를 실제 실행하되 로그·대기·분기·반복·호출과 값 노드만 쓴다 | Java + OculiX | **아니오** (게임 켜 둬도 됨) |
 | `graphtest.py` | 그래프 실행 전체를 실제 OculiX 로 | Java + OculiX, 화면보호기 꺼짐 | **예** — 게임을 끄고 돌린다 |
 | `Scripts\Tests\GuiAutomationTest.sikuli` | OculiX 기본 기능 20항목 | `TestTarget.ps1` 창 | 예 |
 
@@ -427,8 +449,8 @@ tkinter 콜백에서 난 예외는 `_on_callback_error` (`root.report_callback_e
 
 | 고친 곳 | 돌릴 것 |
 |---|---|
-| `graph_model.py` | `selftest` → `guitest` → `graphtest` |
-| `macro_engine.py`, `RunMacro.py` | `graphtest` (해상도 관련이면 `scaletest` 도) |
+| `graph_model.py` | `selftest` → `guitest` → `datatest` → `graphtest` |
+| `macro_engine.py`, `RunMacro.py` | `datatest` → `graphtest` (해상도 관련이면 `scaletest` 도) |
 | `scale_runtime.py`, `Transform` | `selftest` → `scaletest` |
 | `schema.py`, `model.py`, `history.py`, `paths.py`, `envcheck.py` | `selftest` → `guitest` |
 | 편집기 UI 파일 | `guitest` |

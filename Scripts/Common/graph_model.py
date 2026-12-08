@@ -126,12 +126,24 @@ def loop_params(macro):
     return found
 
 
-def scope_param_names(macro):
-    """이 매크로 안에서 이름으로 참조할 수 있는 값 전부 (선언 + 반복 변수)."""
+def scope_param_names(macro, family=None):
+    """이 매크로 안에서 이름으로 참조할 수 있는 값 전부.
+
+    입력, 반복 변수, 지역 변수, 가족의 변수 순이다. `family` 는 하위 매크로를
+    볼 때 그 부모 매크로다 (변수는 부모가 선언한다).
+    """
     names = list(param_names(macro))
     for name in sorted(loop_params(macro).keys()):
         if name not in names:
             names.append(name)
+    for source, key in ((macro, "locals"),
+                        (family if isinstance(family, dict) else macro,
+                         "variables")):
+        items = source.get(key) if isinstance(source, dict) else None
+        for decl in items if isinstance(items, list) else []:
+            name = decl.get("name") if isinstance(decl, dict) else None
+            if name and name not in names:
+                names.append(name)
     return names
 
 
@@ -319,6 +331,818 @@ def bind_params(macro, args, allow_refs=False):
     return values, problems
 
 
+# ------------------------------------------------- 변수 · 출력 · 지역 변수 · 값 선
+#
+# UE 블루프린트에 빗대면 부모 매크로가 블루프린트, 하위 매크로가 그 안의 함수다.
+#
+#     "variables"  부모 매크로가 선언한다. 가족(부모 + 하위)이 함께 읽고 쓴다.
+#                  값은 실행 한 번 동안만 산다.
+#     "params"     입력. 호출마다 새로 묶인다 (위).
+#     "outputs"    출력. `return` 노드가 넣고, 호출한 쪽이 받는다.
+#     "locals"     지역 변수. 그 매크로의 호출 한 번 동안만 산다.
+#     "dataLinks"  값 선. {"from": 노드, "out": 출력 이름, "to": 노드, "in": 입력 이름}
+#
+# 하위 매크로의 파일에는 variables 가 없다. 실행기는 부모 것을 settings 처럼
+# 물려주고, 편집기는 검사할 때 부모 매크로를 `family` 로 넘긴다.
+
+VARIABLES = "variables"
+OUTPUTS = "outputs"
+LOCALS = "locals"
+PARAMS = "params"
+DATA_LINKS = "dataLinks"
+
+DECL_LABELS = {
+    PARAMS: u"입력",
+    VARIABLES: u"변수",
+    OUTPUTS: u"출력",
+    LOCALS: u"지역 변수",
+}
+
+# 기본값을 적지 않은 변수·출력이 갖는 값
+TYPE_ZERO = {"int": 0, "float": 0.0, "string": u"", "bool": False}
+
+# 값 핀과 값 선의 색 (타입마다). 색만으로 구분하지 않도록 편집기는 이름도 쓴다.
+DATA_TYPE_COLORS = {
+    "bool": "#e06c75",
+    "int": "#56d6b0",
+    "float": "#a6e22e",
+    "string": "#e879c8",
+}
+DATA_UNKNOWN_COLOR = "#9a9aa8"
+
+# 실행 핀이 없는 노드. 값을 쓰는 쪽이 실행될 때 그 자리에서 읽힌다.
+PURE_TYPES = ("getVar",)
+
+SETVAR_OPS = ("set", "add")
+VALUE_PIN = "value"
+
+
+def declared(macro, key):
+    """선언 목록 (variables / params / outputs / locals). 없으면 빈 목록."""
+    items = macro.get(key) if isinstance(macro, dict) else None
+    return [d for d in items if isinstance(d, dict)] \
+        if isinstance(items, list) else []
+
+
+def decl_types(macro, key):
+    """선언된 이름 -> 타입."""
+    return dict((d.get("name"), d.get("type")) for d in declared(macro, key)
+                if d.get("name"))
+
+
+def decl_names(macro, key):
+    return [d.get("name") for d in declared(macro, key) if d.get("name")]
+
+
+def validate_decls(macro, key):
+    """variables / outputs / locals 의 **선언** 을 검사한다. 오류 목록."""
+    label = DECL_LABELS.get(key, key)
+    problems = []
+    seen = set()
+    items = macro.get(key) if isinstance(macro, dict) else None
+    if items is None:
+        return problems
+    if not isinstance(items, list):
+        return [u"%s 선언의 형식이 잘못됐습니다" % label]
+    for index, decl in enumerate(items):
+        where = u"%s %d번" % (label, index + 1)
+        if not isinstance(decl, dict):
+            problems.append(u"%s: 형식이 잘못됐습니다: %r" % (where, decl))
+            continue
+        name = decl.get("name")
+        if not name or not isinstance(name, _TEXT_TYPES):
+            problems.append(u"%s: 이름이 필요합니다" % where)
+            continue
+        where = u"%s '%s'" % (label, name)
+        if name in seen:
+            problems.append(u"%s: 이름이 중복됩니다" % where)
+        seen.add(name)
+        ptype = decl.get("type")
+        if ptype not in PARAM_TYPES:
+            problems.append(u"%s: 타입은 %s 중 하나여야 합니다 (지금 %r)"
+                            % (where, u"/".join(PARAM_TYPES), ptype))
+            continue
+        if "default" in decl:
+            try:
+                coerce_param(decl["default"], ptype, where + u" 기본값")
+            except ParamError as exc:
+                problems.append(u"%s" % exc)
+    return problems
+
+
+def initial_values(macro, key):
+    """선언의 기본값으로 만든 값 dict. 기본값이 없거나 못 쓰면 타입의 빈 값."""
+    values = {}
+    for decl in declared(macro, key):
+        name = decl.get("name")
+        ptype = decl.get("type")
+        if not name or ptype not in PARAM_TYPES:
+            continue
+        value = TYPE_ZERO[ptype]
+        if "default" in decl:
+            try:
+                value = coerce_param(decl["default"], ptype)
+            except ParamError:
+                pass
+        values[name] = value
+    return values
+
+
+def _family(macro, family):
+    return family if isinstance(family, dict) else macro
+
+
+def readable_types(macro, family=None):
+    """이 매크로 안에서 이름으로 읽을 수 있는 값 -> 타입.
+
+    찾는 순서(실행기와 같다): 지역 변수, 입력과 반복 변수, 가족의 변수.
+    이름이 겹치면 검사에서 오류가 나므로 순서가 결과를 바꾸는 일은 없다.
+    """
+    found = dict(decl_types(_family(macro, family), VARIABLES))
+    found.update(loop_params(macro))
+    found.update(decl_types(macro, PARAMS))
+    found.update(decl_types(macro, LOCALS))
+    return found
+
+
+def writable_types(macro, family=None):
+    """값 넣기 노드가 바꿀 수 있는 이름 -> 타입 (가족의 변수와 지역 변수)."""
+    found = dict(decl_types(_family(macro, family), VARIABLES))
+    found.update(decl_types(macro, LOCALS))
+    return found
+
+
+def validate_names(macro, family=None):
+    """변수·입력·지역 변수·반복 변수의 이름이 서로 겹치지 않는지."""
+    owners = {}
+    problems = []
+    groups = [(DECL_LABELS[VARIABLES], decl_names(_family(macro, family), VARIABLES)),
+              (DECL_LABELS[PARAMS], decl_names(macro, PARAMS)),
+              (DECL_LABELS[LOCALS], decl_names(macro, LOCALS)),
+              (u"반복 변수", sorted(loop_params(macro).keys()))]
+    for label, names in groups:
+        for name in names:
+            if name in owners and owners[name] != label:
+                # 입력과 반복 변수의 겹침은 반복 노드 검사가 따로 알린다
+                if set((owners[name], label)) == set((DECL_LABELS[PARAMS],
+                                                      u"반복 변수")):
+                    continue
+                problems.append(
+                    u"'%s' 라는 이름을 %s 와(과) %s 가 함께 씁니다. 어느 쪽 값인지 "
+                    u"알 수 없으니 한쪽 이름을 바꾸세요"
+                    % (name, owners[name], label))
+            owners.setdefault(name, label)
+    return problems
+
+
+def pin_compatible(source_type, target_type):
+    """값 선으로 이을 수 있는 타입인가. 정수 -> 실수만 자동으로 바꾼다."""
+    if source_type is None or target_type is None:
+        return True                 # 모르는 쪽은 실행할 때 확인한다
+    return source_type == target_type or \
+        (source_type == "int" and target_type == "float")
+
+
+def data_type_color(ptype):
+    return DATA_TYPE_COLORS.get(ptype, DATA_UNKNOWN_COLOR)
+
+
+def has_exec_input(node_type):
+    """실행 입력 핀이 있는 노드인가."""
+    return node_type not in PURE_TYPES
+
+
+def is_pure(node):
+    return isinstance(node, dict) and node.get("type") in PURE_TYPES
+
+
+def _pin(name, ptype, label=None):
+    return {"name": name, "type": ptype, "label": label or name}
+
+
+def node_pins(node):
+    """일반 노드가 값 핀으로 꺼내 놓은 칸. {칸 이름: 타입}"""
+    pins = node.get("pins") if isinstance(node, dict) else None
+    return pins if isinstance(pins, dict) else {}
+
+
+def data_inputs(node, macro, family=None, resolver=None):
+    """노드의 값 입력 핀 목록. [{"name", "type", "label"}]
+
+    `resolver(ref)` 는 호출 대상 매크로의 dict 를 돌려준다 (못 찾으면 None).
+    주지 않으면 호출 노드의 핀은 알 수 없어 빈 목록이다.
+    """
+    ntype = node.get("type") if isinstance(node, dict) else None
+    pins = []
+    if ntype == "call":
+        target = resolver(node.get("macro")) if resolver else None
+        for decl in declared(target, PARAMS):
+            if decl.get("name"):
+                pins.append(_pin(decl["name"], decl.get("type")))
+    elif ntype == "setVar":
+        pins.append(_pin(VALUE_PIN,
+                         writable_types(macro, family).get(node.get("name")),
+                         u"값"))
+    elif ntype == "return":
+        for decl in declared(macro, OUTPUTS):
+            if decl.get("name"):
+                pins.append(_pin(decl["name"], decl.get("type")))
+    taken = set(p["name"] for p in pins)
+    extra = node_pins(node)
+    for name in sorted(extra.keys()):
+        if name not in taken:
+            pins.append(_pin(name, extra[name]))
+    return pins
+
+
+def data_outputs(node, macro, family=None, resolver=None):
+    """노드의 값 출력 핀 목록."""
+    ntype = node.get("type") if isinstance(node, dict) else None
+    if ntype == "getVar":
+        return [_pin(VALUE_PIN,
+                     readable_types(macro, family).get(node.get("name")),
+                     node.get("name") or u"값")]
+    if ntype == "call":
+        target = resolver(node.get("macro")) if resolver else None
+        return [_pin(d["name"], d.get("type"))
+                for d in declared(target, OUTPUTS) if d.get("name")]
+    return []
+
+
+def data_links(macro):
+    links = macro.get(DATA_LINKS) if isinstance(macro, dict) else None
+    return [l for l in links if isinstance(l, dict)] \
+        if isinstance(links, list) else []
+
+
+def data_source(macro, node_id, pin):
+    """(노드, 입력 핀)에 꽂힌 값 선. 없으면 None."""
+    for link in data_links(macro):
+        if link.get("to") == node_id and link.get("in") == pin:
+            return link
+    return None
+
+
+def validate_data(macro, family=None, resolver=None):
+    """변수·출력·값 선에 관한 검사. (오류, 경고) 를 반환한다.
+
+    `resolver` 가 없으면 호출 대상에 달린 것(호출 노드의 핀 이름과 타입)은
+    확인하지 못한다. 그 부분은 실행할 때 걸린다.
+    """
+    errors = []
+    warnings = []
+    nodes = dict((n.get("id"), n) for n in (macro.get("nodes") or [])
+                 if isinstance(n, dict))
+    readable = readable_types(macro, family)
+    writable = writable_types(macro, family)
+    outputs = decl_types(macro, OUTPUTS)
+
+    for key in (VARIABLES, OUTPUTS, LOCALS):
+        errors.extend(validate_decls(macro, key))
+    errors.extend(validate_names(macro, family))
+    if isinstance(family, dict) and family is not macro and macro.get(VARIABLES):
+        errors.append(u"하위 매크로에는 변수를 선언할 수 없습니다. 변수는 부모 "
+                      u"매크로가 선언하고 가족이 함께 씁니다 (이 매크로만 쓸 값은 "
+                      u"지역 변수로 두세요)")
+    for name in unknown_requires(macro):
+        errors.append(u"이 매크로는 이 프로그램이 모르는 기능(%s)을 씁니다. "
+                      u"프로그램을 새 버전으로 바꾼 뒤 실행하세요" % name)
+    errors.extend(validate_pins(macro))
+
+    for link in macro.get("links") or []:
+        for end in ("from", "to"):
+            if is_pure(nodes.get(link.get(end))):
+                errors.append(
+                    u"노드 %s 는 값을 읽기만 하는 노드라 실행 선을 이을 수 "
+                    u"없습니다. 값 핀에서 값 선으로 이으세요" % link.get(end))
+
+    def wired(node_id, pin):
+        return data_source(macro, node_id, pin) is not None
+
+    for node_id in sorted(nodes.keys(), key=lambda k: u"%s" % (k,)):
+        node = nodes[node_id]
+        ntype = node.get("type")
+        where = u"노드 %s" % node_id
+        if ntype == "getVar":
+            name = node.get("name")
+            if not name:
+                errors.append(u"%s: 읽을 변수를 골라야 합니다" % where)
+            elif name not in readable:
+                errors.append(u"%s: '%s' 는 여기서 읽을 수 있는 이름이 아닙니다 "
+                              u"(변수·입력·지역 변수에 없습니다)" % (where, name))
+        elif ntype == "setVar":
+            name = node.get("name")
+            op = node.get("op") or "set"
+            if not name:
+                errors.append(u"%s: 값을 넣을 변수를 골라야 합니다" % where)
+            elif name not in writable:
+                if name in readable:
+                    errors.append(
+                        u"%s: '%s' 는 입력이나 반복 변수라 값을 넣을 수 없습니다. "
+                        u"변수나 지역 변수를 쓰세요" % (where, name))
+                else:
+                    errors.append(u"%s: '%s' 라는 변수가 없습니다" % (where, name))
+            else:
+                vtype = writable[name]
+                if op not in SETVAR_OPS:
+                    errors.append(u"%s: 넣는 방식이 잘못됐습니다 (%r)" % (where, op))
+                elif op == "add" and vtype not in ("int", "float"):
+                    errors.append(u"%s: 더하기는 숫자 변수에만 쓸 수 있습니다 "
+                                  u"('%s' 는 %s)"
+                                  % (where, name,
+                                     PARAM_TYPE_LABELS.get(vtype, vtype)))
+                if not wired(node_id, VALUE_PIN):
+                    if "value" not in node:
+                        errors.append(u"%s: 넣을 값이 없습니다" % where)
+                    elif not is_param_ref(node["value"]):
+                        try:
+                            coerce_param(node["value"], vtype, where + u"의 값")
+                        except ParamError as exc:
+                            errors.append(u"%s" % exc)
+        elif ntype == "return":
+            values = node.get("values")
+            values = values if isinstance(values, dict) else {}
+            for name in sorted(values.keys()):
+                if name not in outputs:
+                    errors.append(u"%s: '%s' 는 이 매크로의 출력이 아닙니다"
+                                  % (where, name))
+                elif not wired(node_id, name) and \
+                        not is_param_ref(values[name]):
+                    try:
+                        coerce_param(values[name], outputs[name],
+                                     u"%s의 출력 '%s'" % (where, name))
+                    except ParamError as exc:
+                        errors.append(u"%s" % exc)
+        elif ntype == "call":
+            into = node.get("into")
+            if isinstance(into, dict):
+                target = resolver(node.get("macro")) if resolver else None
+                target_outputs = decl_types(target, OUTPUTS) \
+                    if target is not None else None
+                for out in sorted(into.keys()):
+                    var = into[out]
+                    if var not in writable:
+                        errors.append(
+                            u"%s: 출력 '%s' 를 받을 '%s' 는 값을 넣을 수 있는 "
+                            u"변수가 아닙니다" % (where, out, var))
+                    elif target_outputs is not None:
+                        if out not in target_outputs:
+                            errors.append(
+                                u"%s: 호출한 매크로에 '%s' 라는 출력이 없습니다"
+                                % (where, out))
+                        elif not pin_compatible(target_outputs[out],
+                                                writable[var]):
+                            errors.append(
+                                u"%s: 출력 '%s' 와 변수 '%s' 의 타입이 다릅니다"
+                                % (where, out, var))
+        for ref_holder, wanted in (
+                (node.get("values") if ntype == "return" else None, outputs),
+                ({"value": node.get("value")} if ntype == "setVar" else None,
+                 {"value": writable.get(node.get("name"))})):
+            if not isinstance(ref_holder, dict):
+                continue
+            for key in sorted(ref_holder.keys()):
+                if not is_param_ref(ref_holder[key]):
+                    continue
+                ref = ref_holder[key].get(PARAM_REF)
+                if ref not in readable:
+                    errors.append(u"%s: 참조한 '%s' 는 여기서 읽을 수 있는 이름이 "
+                                  u"아닙니다" % (where, ref))
+                elif not pin_compatible(readable[ref], wanted.get(key)):
+                    # 값 선과 같은 규칙이다. 느슨하게 바꿔 주면 "3" 과 3 이
+                    # 섞여도 모르고 지나간다.
+                    errors.append(
+                        u"%s: '%s' (%s) 의 값은 %s 자리에 넣을 수 없습니다"
+                        % (where, ref,
+                           PARAM_TYPE_LABELS.get(readable[ref], readable[ref]),
+                           PARAM_TYPE_LABELS.get(wanted.get(key),
+                                                 wanted.get(key))))
+
+    seen = set()
+    for link in data_links(macro):
+        src = nodes.get(link.get("from"))
+        dst = nodes.get(link.get("to"))
+        if src is None or dst is None:
+            errors.append(u"값 선의 한쪽 노드가 없습니다: %s -> %s"
+                          % (link.get("from"), link.get("to")))
+            continue
+        where = u"값 선 %s.%s -> %s.%s" % (link.get("from"), link.get("out"),
+                                            link.get("to"), link.get("in"))
+        if src is dst:
+            errors.append(u"%s: 자기 자신에게 이을 수 없습니다" % where)
+            continue
+        key = (link.get("to"), link.get("in"))
+        if key in seen:
+            errors.append(u"%s: 입력 하나에 값 선이 둘 이상 꽂혔습니다" % where)
+        seen.add(key)
+        unknown_src = src.get("type") == "call" and resolver is None
+        unknown_dst = dst.get("type") == "call" and resolver is None
+        outs = dict((p["name"], p["type"]) for p in
+                    data_outputs(src, macro, family, resolver))
+        ins = dict((p["name"], p["type"]) for p in
+                   data_inputs(dst, macro, family, resolver))
+        if src.get("type") not in ("getVar", "call"):
+            errors.append(u"%s: 노드 %s 는 값을 내보내지 않습니다"
+                          % (where, link.get("from")))
+            continue
+        stype = outs.get(link.get("out"))
+        dtype = ins.get(link.get("in"))
+        if not unknown_src and link.get("out") not in outs:
+            errors.append(u"%s: 노드 %s 에 '%s' 라는 출력이 없습니다"
+                          % (where, link.get("from"), link.get("out")))
+            continue
+        if not unknown_dst and link.get("in") not in ins:
+            errors.append(u"%s: 노드 %s 에 '%s' 라는 입력이 없습니다"
+                          % (where, link.get("to"), link.get("in")))
+            continue
+        if not pin_compatible(stype, dtype):
+            errors.append(u"%s: 타입이 다릅니다 (%s -> %s)"
+                          % (where, PARAM_TYPE_LABELS.get(stype, stype),
+                             PARAM_TYPE_LABELS.get(dtype, dtype)))
+
+    for link in stale_reads(macro):
+        warnings.append(
+            u"노드 %s 는 호출 노드 %s 의 출력 '%s' 를 읽는데, 그 호출을 거치지 "
+            u"않고도 이 노드에 닿을 수 있습니다. 그때는 값이 없어 실패합니다 "
+            u"(반복 안이라면 지난 회차의 값을 읽습니다)"
+            % (link.get("to"), link.get("from"), link.get("out")))
+    loose = ends_without_return(macro)
+    if loose:
+        warnings.append(
+            u"출력을 선언했지만 돌려주기 노드를 거치지 않고 끝나는 길이 있습니다 "
+            u"(노드 %s). 그렇게 끝나면 출력은 기본값입니다"
+            % u", ".join(u"%s" % n for n in loose[:3]))
+    return errors, warnings
+
+
+# ------------------------------------------------------- 값 핀으로 꺼낼 수 있는 칸
+#
+# 일반 노드의 칸을 값 핀으로 꺼내면 (`"pins": {칸: 타입}`) 값 선으로 받은 값이
+# 적어 둔 값을 대신한다. 아무 칸이나 꺼낼 수 있게 두면 호출 대상이나 이미지
+# 이름이 실행 중에 바뀌어 순환 호출 검사와 이름 변경 추적이 그 노드를 보지
+# 못한다. 그래서 목록에 있는 칸만 된다. 값은 (타입, 최솟값 또는 None).
+
+_TIMEOUT_PIN = {"timeout": ("float", 0)}
+PINNABLE = {
+    "wait": {"seconds": ("float", 0)},
+    "type": {"text": ("string", None)},
+    "log": {"message": ("string", None)},
+    "repeat": {"times": ("int", 0)},
+    "waitImage": _TIMEOUT_PIN,
+    "waitVanish": _TIMEOUT_PIN,
+    "waitText": _TIMEOUT_PIN,
+    "waitColor": _TIMEOUT_PIN,
+}
+
+
+def pinnable(node_type):
+    """이 노드 종류에서 값 핀으로 꺼낼 수 있는 칸 -> (타입, 최솟값)."""
+    return PINNABLE.get(node_type) or {}
+
+
+def pin_range_problem(node_type, name, value):
+    """꽂힌 값이 그 칸에 쓸 수 없는 값이면 이유, 괜찮으면 None."""
+    spec = pinnable(node_type).get(name)
+    if spec is None or spec[1] is None:
+        return None
+    try:
+        if value < spec[1]:
+            return u"'%s' 에는 %s 이상의 값이 필요합니다 (받은 값 %s)" % (
+                name, spec[1], value)
+    except TypeError:
+        return u"'%s' 에 쓸 수 없는 값입니다: %r" % (name, value)
+    return None
+
+
+def validate_pins(macro):
+    """노드의 `pins` 가 꺼낼 수 있는 칸만 가리키는지. 오류 목록."""
+    problems = []
+    for node in (macro.get("nodes") or []) if isinstance(macro, dict) else []:
+        if not isinstance(node, dict) or "pins" not in node:
+            continue
+        where = u"노드 %s" % node.get("id")
+        pins = node.get("pins")
+        if not isinstance(pins, dict):
+            problems.append(u"%s: 값 핀 표시의 형식이 잘못됐습니다" % where)
+            continue
+        allowed = pinnable(node.get("type"))
+        for name in sorted(pins.keys()):
+            if name not in allowed:
+                problems.append(
+                    u"%s: '%s' 칸은 값 핀으로 꺼낼 수 없습니다" % (where, name))
+            elif pins[name] != allowed[name][0]:
+                problems.append(
+                    u"%s: '%s' 칸의 값 핀은 %s 여야 합니다 (지금 %r)"
+                    % (where, name,
+                       PARAM_TYPE_LABELS.get(allowed[name][0]), pins[name]))
+    return problems
+
+
+# ----------------------------------------------------------- 실행 흐름 살펴보기
+
+def _exec_edges(macro):
+    """노드 id -> [(핀, 대상 id)]"""
+    edges = {}
+    for link in (macro.get("links") or []) if isinstance(macro, dict) else []:
+        if isinstance(link, dict):
+            edges.setdefault(link.get("from"), []).append(
+                (link.get("pin"), link.get("to")))
+    return edges
+
+
+def stale_reads(macro, start=None):
+    """호출의 출력을 읽는 값 선 가운데, 그 호출이 성공하기 전에 읽힐 수 있는 것.
+
+    시작 노드에서 값을 쓰는 노드까지, 값을 내는 호출의 '다음' 출구를 지나지
+    않고 갈 수 있으면 그런 선이다. `start` 를 주면 그 노드부터 실행한다고 보고
+    따진다 (고른 노드부터 실행).
+    """
+    nodes = dict((n.get("id"), n) for n in (macro.get("nodes") or [])
+                 if isinstance(n, dict))
+    edges = _exec_edges(macro)
+    entry = start or macro.get("entry")
+    found = []
+    for link in data_links(macro):
+        source = nodes.get(link.get("from"))
+        if source is None or source.get("type") != "call":
+            continue
+        consumer = link.get("to")
+        seen = set()
+        todo = [entry]
+        while todo:
+            current = todo.pop()
+            if current is None or current in seen:
+                continue
+            seen.add(current)
+            if current == consumer:
+                found.append(link)
+                break
+            for pin, target in edges.get(current, []):
+                if current == source.get("id") and pin == "next":
+                    continue
+                todo.append(target)
+    return found
+
+
+def ends_without_return(macro):
+    """출력을 선언한 매크로에서, 돌려주기 없이 흐름이 끝나는 노드 id 목록.
+
+    반복 본문 안에서 끊긴 자리는 끝이 아니다 (반복으로 돌아간다). 실패 핀이
+    비어 있는 것도 끝이 아니다 (그건 실패다).
+    """
+    if not declared(macro, OUTPUTS):
+        return []
+    nodes = dict((n.get("id"), n) for n in (macro.get("nodes") or [])
+                 if isinstance(n, dict))
+    edges = _exec_edges(macro)
+    ends = []
+    seen = set()
+    todo = [macro.get("entry")]
+    while todo:
+        current = todo.pop()
+        node = nodes.get(current)
+        if node is None or current in seen:
+            continue
+        seen.add(current)
+        ntype = node.get("type")
+        if ntype in ("return", "break") or ntype in PURE_TYPES:
+            continue
+        out = dict(edges.get(current, []))
+        if ntype == "if":
+            needed = ("true", "false")
+        elif ntype == "repeat":
+            needed = ("completed",)
+        else:
+            needed = ("next",)
+        if [pin for pin in needed if not out.get(pin)]:
+            ends.append(current)
+        for pin, target in edges.get(current, []):
+            if pin != "body":
+                todo.append(target)
+    return sorted(ends, key=lambda k: u"%s" % (k,))
+
+
+# ------------------------------------------------------------ 트리 형식과 새 기능
+
+VALUE_NODE_TYPES = ("setVar", "getVar", "return")
+
+
+def _walk(value):
+    """dict / list 를 끝까지 훑어 dict 를 하나씩 준다."""
+    todo = [value]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, dict):
+            yield item
+            todo.extend(item.values())
+        elif isinstance(item, list):
+            todo.extend(item)
+
+
+def tree_data_problems(macro, family=None):
+    """트리 형식(`steps`) 매크로가 변수 기능을 쓰려 하면 그 이유 목록.
+
+    트리 실행기는 변수를 모른다. 조용히 빈 값으로 비교하지 않고 막는다.
+    """
+    problems = []
+    for key in (VARIABLES, OUTPUTS, LOCALS, DATA_LINKS):
+        if macro.get(key) and not (key == VARIABLES and family is macro):
+            problems.append(u"트리 형식 매크로에는 %s 을(를) 쓸 수 없습니다. "
+                            u"[도구 > 그래프로 변환] 뒤에 쓰세요"
+                            % DECL_LABELS.get(key, u"값 선"))
+    own = set(param_names(macro))
+    shared = set(decl_names(family, VARIABLES)) \
+        if isinstance(family, dict) and family is not macro else set()
+    for item in _walk(macro.get("steps")):
+        if item.get("type") in VALUE_NODE_TYPES:
+            problems.append(u"트리 형식 매크로에는 '%s' 단계를 쓸 수 없습니다. "
+                            u"그래프로 변환하세요" % item.get("type"))
+        elif item.get("type") == "paramCompare" and \
+                item.get("param") in shared and item.get("param") not in own:
+            problems.append(u"트리 형식 매크로는 부모의 변수 '%s' 를 읽을 수 "
+                            u"없습니다. 그래프로 변환하세요" % item.get("param"))
+        if item.get("into") or item.get("pins"):
+            problems.append(u"트리 형식 매크로에는 값 받기·값 핀을 쓸 수 "
+                            u"없습니다. 그래프로 변환하세요")
+    return problems
+
+
+# ------------------------------------------------------------------ requires
+#
+# 예전 실행기는 모르는 필드를 무시하고 돌다가 모르는 노드에서야 멈춘다. 앞으로
+# 같은 일이 없도록, 새 기능을 쓰는 매크로에는 그 이름을 적어 두고 실행기는
+# 모르는 이름을 만나면 처음부터 실행하지 않는다.
+
+REQUIRES = "requires"
+REQUIRE_VARIABLES = "variables"
+KNOWN_REQUIRES = (REQUIRE_VARIABLES,)
+
+
+def requires_of(macro):
+    value = macro.get(REQUIRES) if isinstance(macro, dict) else None
+    if isinstance(value, _TEXT_TYPES):
+        return [value]
+    return [v for v in value] if isinstance(value, list) else []
+
+
+def unknown_requires(macro):
+    return [v for v in requires_of(macro) if v not in KNOWN_REQUIRES]
+
+
+def uses_variables(macro):
+    """변수·출력·지역 변수·값 선·값 노드 가운데 하나라도 쓰는가.
+
+    입력(`params`)만 쓰는 매크로는 예전 실행기로도 돌므로 치지 않는다.
+    """
+    if not isinstance(macro, dict):
+        return False
+    for key in (VARIABLES, OUTPUTS, LOCALS, DATA_LINKS):
+        if macro.get(key):
+            return True
+    for node in macro.get("nodes") or []:
+        if isinstance(node, dict) and (
+                node.get("type") in VALUE_NODE_TYPES
+                or node.get("into") or node.get("pins")):
+            return True
+    return False
+
+
+def stamp_requires(macro):
+    """저장하기 전에 부른다. 쓰면 적고, 안 쓰면 지운다 (필드를 남기지 않는다)."""
+    wanted = [v for v in requires_of(macro) if v != REQUIRE_VARIABLES]
+    if uses_variables(macro):
+        wanted.append(REQUIRE_VARIABLES)
+    if not wanted:
+        macro.pop(REQUIRES, None)
+    elif len(wanted) == 1:
+        macro[REQUIRES] = wanted[0]
+    else:
+        macro[REQUIRES] = wanted
+    return macro
+
+
+# -------------------------------------------------------------- 값 숨기기
+
+def secret_names(macro, family=None):
+    """선언에 "secret": true 가 붙은 이름들. 로그와 이어서 실행 파일에 값을 안 남긴다."""
+    names = set()
+    for source, key in ((_family(macro, family), VARIABLES), (macro, PARAMS),
+                        (macro, LOCALS), (macro, OUTPUTS)):
+        for decl in declared(source, key):
+            if decl.get("secret") is True and decl.get("name"):
+                names.add(decl["name"])
+    return names
+
+
+# ------------------------------------------------------------- 이름 바꾸기
+#
+# 선언의 이름을 바꾸면 그 이름을 쓰는 자리를 함께 고쳐야 한다. 어디를 고치는지는
+# 여기 한 곳에만 적는다 (편집기는 어느 파일에 부를지만 정한다).
+#
+#   rename_decl        선언 자체
+#   rename_uses        한 매크로 안에서 그 이름을 읽고 쓰는 자리
+#                      (변수·입력·지역 변수)
+#   rename_call_io     호출하는 쪽 - 호출 노드가 넘기는 입력 / 받는 출력
+#   rename_output_uses 출력을 선언한 매크로의 돌려주기 노드
+
+def rename_decl(macro, key, old, new):
+    count = 0
+    for decl in declared(macro, key):
+        if decl.get("name") == old:
+            decl["name"] = new
+            count += 1
+    return count
+
+
+def _rename_refs(holder, old, new):
+    """dict 의 값 가운데 {"$param": old} 를 new 로. 바꾼 개수."""
+    count = 0
+    if isinstance(holder, dict):
+        for key in holder:
+            if is_param_ref(holder[key]) and holder[key].get(PARAM_REF) == old:
+                holder[key] = param_ref(new)
+                count += 1
+    return count
+
+
+def rename_uses(macro, old, new):
+    """이 매크로 안에서 이름 `old` 를 읽거나 쓰는 자리를 `new` 로. 바꾼 개수."""
+    count = 0
+    for node in (macro.get("nodes") or []) if isinstance(macro, dict) else []:
+        if not isinstance(node, dict):
+            continue
+        for cond in _all_conditions(node):
+            if cond.get("type") == "paramCompare" and cond.get("param") == old:
+                cond["param"] = new
+                count += 1
+        ntype = node.get("type")
+        if ntype in ("setVar", "getVar") and node.get("name") == old:
+            node["name"] = new
+            count += 1
+        if ntype == "setVar" and is_param_ref(node.get("value")) and \
+                node["value"].get(PARAM_REF) == old:
+            node["value"] = param_ref(new)
+            count += 1
+        if ntype == "return":
+            count += _rename_refs(node.get("values"), old, new)
+        if ntype == "call":
+            count += _rename_refs(node.get("args"), old, new)
+            into = node.get("into")
+            if isinstance(into, dict):
+                for out in into:
+                    if into[out] == old:
+                        into[out] = new
+                        count += 1
+    return count
+
+
+def _rename_key(holder, old, new):
+    if isinstance(holder, dict) and old in holder and new not in holder:
+        holder[new] = holder.pop(old)
+        return 1
+    return 0
+
+
+def rename_call_io(macro, is_target, key, old, new):
+    """호출하는 쪽을 고친다. `is_target(ref)` 가 참인 호출 노드만 본다.
+
+    key 가 PARAMS 면 넘기는 값(args)과 그 입력에 꽂힌 값 선, OUTPUTS 면 받는
+    자리(into)와 그 출력에서 나가는 값 선.
+    """
+    count = 0
+    for node in (macro.get("nodes") or []) if isinstance(macro, dict) else []:
+        if not isinstance(node, dict) or node.get("type") != "call" \
+                or not is_target(node.get("macro")):
+            continue
+        if key == PARAMS:
+            count += _rename_key(node.get("args"), old, new)
+            for link in data_links(macro):
+                if link.get("to") == node.get("id") and link.get("in") == old:
+                    link["in"] = new
+                    count += 1
+        else:
+            count += _rename_key(node.get("into"), old, new)
+            for link in data_links(macro):
+                if link.get("from") == node.get("id") and link.get("out") == old:
+                    link["out"] = new
+                    count += 1
+    return count
+
+
+def rename_output_uses(macro, old, new):
+    """출력을 선언한 매크로 안: 돌려주기 노드의 값과 거기 꽂힌 값 선."""
+    count = 0
+    for node in (macro.get("nodes") or []) if isinstance(macro, dict) else []:
+        if not isinstance(node, dict) or node.get("type") != "return":
+            continue
+        count += _rename_key(node.get("values"), old, new)
+        for link in data_links(macro):
+            if link.get("to") == node.get("id") and link.get("in") == old:
+                link["in"] = new
+                count += 1
+    return count
+
+
 # 엔진의 Engine.evaluate() 가 실제로 처리하는 조건 종류. 편집기의
 # schema.CONDITION_TYPES 와 이것이 어긋나면 편집기에서 만들 수 있는데
 # 실행하면 죽는 조건이 생긴다. selftest 가 둘을 대조한다.
@@ -368,6 +1192,8 @@ EXEC_PINS = {
     "if": [("true", u"참"), ("false", u"거짓")],
     "repeat": [("body", u"본문"), ("completed", u"완료")],
     "break": [],
+    "getVar": [],       # 값만 내보낸다 (실행 핀 없음)
+    "return": [],       # 여기서 매크로가 끝난다
 }
 DEFAULT_PINS = [("next", u"다음")]
 
@@ -378,7 +1204,7 @@ FAIL_PIN_LABEL = u"실패"
 
 # 흐름만 바꾸는 break 를 뺀 모든 노드가 실패 핀을 가진다.
 # 실패할 일이 없는 노드(log 등)에서는 그냥 쓰이지 않을 뿐이라 규칙을 단순하게 뒀다.
-NO_FAIL_PIN = ("break",)
+NO_FAIL_PIN = ("break", "getVar", "return")
 
 # 루프로 취급되는 노드 - 순환이 이 노드를 지나면 상한이 걸린다
 LOOP_TYPES = ("repeat",)
@@ -396,6 +1222,7 @@ SKIP_PINS = {
     "if": "false",
     "repeat": "completed",
     "break": None,
+    "return": None,
 }
 
 
@@ -530,6 +1357,53 @@ class Graph(object):
     def outgoing(self, node_id):
         return [l for l in self.links if l.get("from") == node_id]
 
+    # ------------------------------------------------------------------ 값 선
+
+    @property
+    def data_links(self):
+        """값 선 목록. 읽기만 한다 - 없는 매크로에 빈 목록을 만들어 넣지 않는다."""
+        return data_links(self.data)
+
+    def data_source(self, node_id, pin):
+        return data_source(self.data, node_id, pin)
+
+    def connect_data(self, from_id, out, to_id, pin):
+        """출력 핀 -> 입력 핀. 입력 하나에는 선 하나라 있던 선은 갈린다."""
+        if self.node(from_id) is None or self.node(to_id) is None:
+            raise GraphError(u"값 선을 이을 노드가 없습니다")
+        if from_id == to_id:
+            raise GraphError(u"자기 자신에게 이을 수 없습니다")
+        self.disconnect_data(to_id, pin)
+        self.data.setdefault(DATA_LINKS, []).append(
+            {"from": from_id, "out": out, "to": to_id, "in": pin})
+        return True
+
+    def disconnect_data(self, to_id, pin):
+        links = self.data.get(DATA_LINKS)
+        if not isinstance(links, list):
+            return False
+        kept = [l for l in links
+                if not (l.get("to") == to_id and l.get("in") == pin)]
+        changed = len(kept) != len(links)
+        if kept:
+            self.data[DATA_LINKS] = kept
+        else:
+            self.data.pop(DATA_LINKS, None)     # 빈 목록을 파일에 남기지 않는다
+        return changed
+
+    def drop_data_links(self, keep):
+        """`keep(link)` 가 거짓인 값 선을 지운다. 지운 개수를 돌려준다."""
+        links = self.data.get(DATA_LINKS)
+        if not isinstance(links, list):
+            return 0
+        kept = [l for l in links if keep(l)]
+        dropped = len(links) - len(kept)
+        if kept:
+            self.data[DATA_LINKS] = kept
+        else:
+            self.data.pop(DATA_LINKS, None)
+        return dropped
+
     def incoming(self, node_id):
         return [l for l in self.links if l.get("to") == node_id]
 
@@ -553,7 +1427,7 @@ class Graph(object):
         node["ui"].setdefault("x", int(x))
         node["ui"].setdefault("y", int(y))
         self.nodes.append(node)
-        if not self.entry:
+        if not self.entry and not is_pure(node):
             self.entry = node["id"]
         return node
 
@@ -564,8 +1438,11 @@ class Graph(object):
         removed = self.nodes.pop(index)
         self.data["links"] = [l for l in self.links
                               if l.get("from") != node_id and l.get("to") != node_id]
+        self.drop_data_links(lambda l: l.get("from") != node_id
+                             and l.get("to") != node_id)
         if self.entry == node_id:
-            self.entry = self.nodes[0]["id"] if self.nodes else None
+            runnable = [n for n in self.nodes if not is_pure(n)]
+            self.entry = runnable[0]["id"] if runnable else None
         return removed
 
     def connect(self, from_id, pin, to_id):
@@ -654,8 +1531,13 @@ class Graph(object):
                 result.append(cycle)
         return result
 
-    def validate(self):
-        """(오류, 경고) 두 목록을 반환. 오류가 있으면 실행하면 안 된다."""
+    def validate(self, family=None, resolver=None):
+        """(오류, 경고) 두 목록을 반환. 오류가 있으면 실행하면 안 된다.
+
+        `family` 는 하위 매크로를 검사할 때 그 부모 매크로 (변수 선언을 본다).
+        `resolver(ref)` 는 호출 대상 매크로를 돌려준다 - 주면 호출 노드의 값 핀
+        이름과 타입까지 확인한다.
+        """
         errors = []
         warnings = []
 
@@ -699,7 +1581,12 @@ class Graph(object):
         errors.extend(validate_node_params(self.nodes, warnings))
 
         reachable = self.reachable()
-        unreachable = [n for n in self.nodes if n.get("id") not in reachable]
+        # 값을 읽기만 하는 노드는 실행 선이 없는 것이 정상이다
+        unreachable = [n for n in self.nodes if n.get("id") not in reachable
+                       and not is_pure(n)]
+        if self.entry and is_pure(self.node(self.entry)):
+            errors.append(u"시작 노드 %s 는 값을 읽기만 하는 노드입니다. 실행할 "
+                          u"노드를 시작 노드로 지정하세요" % self.entry)
         for node in unreachable:
             warnings.append(u"노드 %s(%s)는 시작 노드에서 닿지 않습니다"
                             % (node.get("id"), node.get("type")))
@@ -759,6 +1646,9 @@ class Graph(object):
                 errors.append(u"노드 %s: 조건이 없습니다" % node.get("id"))
 
         errors.extend(validate_params(self.data))
+        data_errors, data_warnings = validate_data(self.data, family, resolver)
+        errors.extend(data_errors)
+        warnings.extend(data_warnings)
         errors.extend(validate_handler_decl(self.data, warnings))
         errors.extend(validate_scaling(self.data))
         # 조건에 종류가 없으면 실행할 때 'unknown condition type: None' 으로
@@ -775,7 +1665,7 @@ class Graph(object):
 
         # 조건이 참조하는 매개변수가 이 매크로에 선언돼 있는지.
         # 이름을 바꿨을 때 조건이 조용히 어긋나는 것을 막는다.
-        known = set(scope_param_names(self.data))
+        known = set(scope_param_names(self.data, family))
         for node in self.nodes:
             for cond in _all_conditions(node):
                 if cond.get("type") != "paramCompare":

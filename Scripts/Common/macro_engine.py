@@ -168,6 +168,20 @@ class Engine(object):
         # 이 실행에서 쓸 매개변수 값. 호출될 때마다 새로 묶이므로 인스턴스마다
         # 따로 갖는다. 같은 매크로를 다른 값으로 여러 번 불러도 섞이지 않는다.
         self.params = dict(params) if params else {}
+        # 가족이 함께 쓰는 변수. 그래프 실행기가 루트의 저장소에 이어 붙인다.
+        self.vars = {}
+        # 지역 변수와 출력은 호출 한 번의 것이다 (인스턴스마다 따로).
+        self.locals = graph_model.initial_values(macro, graph_model.LOCALS)
+        self.outputs = graph_model.initial_values(macro, graph_model.OUTPUTS)
+        # 호출 노드가 마지막으로 돌려받은 출력. {노드 id: {출력 이름: 값}}
+        self.node_outputs = {}
+        # 감시 매크로가 바꿀 수 없는 가족들 (본 흐름이 쓰고 있는 가족의 변수는
+        # 감시가 읽기만 한다). 감시가 부른 매크로도 같은 목록을 물려받는다.
+        self.locked = set()
+        # 로그와 이어서 실행 파일에 값을 남기지 않을 이름
+        self.secrets = graph_model.secret_names(macro)
+        # 값 오류로 실패했다는 표시. _fail_step 이 보고 지운다.
+        self._data_fault = False
 
         settings = macro.get("settings", {})
         self.screen_index = int(settings.get("screen", 0))
@@ -1124,12 +1138,22 @@ class Engine(object):
             return u'"%s"' % value
         return u"%s" % (value,)
 
+    def _show(self, name, value):
+        """이름이 붙은 값을 로그에 보일 글자로. 숨기기로 한 값은 가린다."""
+        if name in self.secrets:
+            return u"(숨김)"
+        return self._param_text(value)
+
     def _param_type(self, name):
-        for param in graph_model.declared_params(self.macro):
-            if param.get("name") == name:
-                return param.get("type")
-        # 반복(forEach)이 만드는 변수는 선언 목록에 없다. 노드에서 찾는다.
-        return graph_model.loop_params(self.macro).get(name)
+        # 입력, 반복 변수, 지역 변수, 가족의 변수를 모두 본다
+        return graph_model.readable_types(self.macro).get(name)
+
+    def _scope(self):
+        """지금 이름으로 읽을 수 있는 값 전부. 지역 변수 > 입력·반복 변수 > 변수."""
+        scope = dict(self.vars)
+        scope.update(self.params)
+        scope.update(self.locals)
+        return scope
 
     def _compare_param(self, cond):
         """선언된 매개변수를 리터럴과 비교한다.
@@ -1142,13 +1166,13 @@ class Engine(object):
         if ptype is None:
             raise MacroError("condition refers to undeclared parameter %r"
                              % (name,))
-        actual = self.params.get(name)
+        actual = self._scope().get(name)
         wanted = graph_model.coerce_param(
             cond.get("value"), ptype, u"조건의 비교값")
         op = cond.get("op")
         result = graph_model.compare_params(actual, op, wanted)
         self.log(u"    매개변수 %s = %s  %s  %s  ->  %s"
-                 % (name, self._param_text(actual), op,
+                 % (name, self._show(name, actual), op,
                     self._param_text(wanted), result))
         return result
 
@@ -1204,6 +1228,15 @@ class Engine(object):
     def run(self):
         """Execute the macro. Returns True when every step succeeded."""
         self.log("=== %s ===" % self.macro.get("name", "(no name)"))
+        problems = graph_model.tree_data_problems(self.macro) + [
+            u"이 매크로는 이 프로그램이 모르는 기능(%s)을 씁니다. 프로그램을 "
+            u"새 버전으로 바꾼 뒤 실행하세요" % name
+            for name in graph_model.unknown_requires(self.macro)]
+        if problems:
+            for line in problems:
+                self.log(u"오류: %s" % line)
+            self.log(u"=== 정의 오류로 실행하지 않음 ===")
+            return False
         try:
             ok = self._run_steps(self.macro.get("steps", []))
         except _Break:
@@ -1257,6 +1290,9 @@ class Engine(object):
         except _Break:
             raise
         except MacroError:
+            raise
+        except _DataError:
+            # 값을 구하지 못했다. 그래프 실행기가 받아 값 오류로 처리한다.
             raise
         except BudgetExceeded:
             # 대기 중에 돈 감시 매크로가 예산을 다 썼거나 막혔다. 단계 실패가
@@ -1548,6 +1584,16 @@ class WatchStuck(BudgetExceeded):
 NORMAL = "normal"
 BREAK = "break"
 ABORT = "abort"
+RETURN = "return"       # 돌려주기 노드를 만났다 - 반복을 몇 겹 지나든 매크로를 끝낸다
+
+
+class _DataError(Exception):
+    """값을 구하지 못했다 (없는 변수, 아직 돌지 않은 노드의 출력, 타입 어긋남).
+
+    정의 오류로 실행 전체를 죽이지 않고 그 노드의 실패로 다룬다. 실패 핀으로
+    받을 수 있다. '무시하고 계속' 으로는 넘기지 않는다 - 틀린 값으로 계속
+    도는 것을 막는다.
+    """
 
 # _on_failure 가 '중단은 아니지만 이어갈 노드도 없다'를 알릴 때 쓰는 표시
 END_OF_CHAIN = "__end__"
@@ -1593,6 +1639,34 @@ class GraphEngine(Engine):
         # 호출 사슬은 흐름마다 하나다. 호출된 매크로는 호출한 쪽의 목록을 그대로
         # 받고, 감시 처리는 메인과 별개인 자기 목록으로 시작한다.
         self.call_stack = call_stack if call_stack is not None else []
+        # 변수는 가족(부모 + 하위)마다 한 벌이고 실행 전체가 함께 쓴다.
+        # 하위 매크로는 base_dir 이 부모 폴더라서 같은 칸을 가리킨다.
+        if self.root is self:
+            self.var_store = {}
+            # 지금 호출 사슬(본 흐름과 감시 흐름)에 올라 있는 가족 -> 겹친 횟수
+            self.family_active = {}
+            # 가족 -> 값을 숨길 변수 이름
+            self.var_secrets = {}
+            # 이어서 실행 때 파일에서 읽어 둔 변수 값 (가족의 상대 이름 -> 값)
+            self.saved_vars = None
+            # 가족 -> 대소문자를 살린 폴더 경로 (파일에 적을 이름을 만든다)
+            self.family_dirs = {}
+        family_dir = os.path.abspath(graph_model.family_root(base_dir))
+        self.family = os.path.normcase(family_dir)
+        self.root.family_dirs[self.family] = family_dir
+        store = self.root.var_store
+        # 가족 밖에서 들어올 때마다 기본값에서 시작한다. 그래야 혼자 돌릴 때와
+        # 불려서 돌 때가 같다. 이미 사슬에 올라 있는 가족이면 이어 쓴다.
+        if not self.root.family_active.get(self.family):
+            store[self.family] = graph_model.initial_values(
+                macro, graph_model.VARIABLES)
+            self.root.var_secrets[self.family] = set(
+                d.get("name") for d in graph_model.declared(
+                    macro, graph_model.VARIABLES) if d.get("secret") is True)
+        self.vars = store[self.family]
+        self._target_cache = {}
+        # 이 엔진을 부른 엔진 (호출 사슬을 거슬러 오를 때 쓴다)
+        self.caller = None
         # 하위 매크로를 단독으로 돌릴 때 부모의 감시 목록. make_engine 이 채운다.
         # (부모 매크로, 부모 폴더, 부모 macro.json 경로)
         self.inherited_handlers = None
@@ -1629,7 +1703,7 @@ class GraphEngine(Engine):
         # Jython 2.7에서 바이트 문자열 + unicode 인자를 섞으면 latin-1로
         # 디코딩되어 글자가 깨진다.
         self.log(u"=== %s (그래프) ===" % self.macro.get("name", "(no name)"))
-        errors, warnings = self.graph.validate()
+        errors, warnings = self.graph.validate(resolver=self._target_macro)
         for warning in warnings:
             self.log(u"경고: %s" % warning)
         if errors:
@@ -1649,6 +1723,11 @@ class GraphEngine(Engine):
             start = self.start_node
             self.log(u"시작 지점 지정: %s  (저장된 시작 노드 대신 여기서부터)"
                      % self._name(node))
+            for link in graph_model.stale_reads(self.macro, start):
+                self.log(u"알림: 노드 %s 는 호출 노드 %s 의 출력 '%s' 를 읽는데, "
+                         u"여기서부터 실행하면 그 호출이 아직 돌지 않은 "
+                         u"상태입니다. 그 노드에서 값 오류가 납니다"
+                         % (link.get("to"), link.get("from"), link.get("out")))
 
         is_root = self.root is self
         if is_root:
@@ -1663,7 +1742,11 @@ class GraphEngine(Engine):
             if not self._describe_resume(path):
                 return False
             start = path[0]["node"]
+            self._restore_vars()
+            self._restore_frame(path[0])
 
+        active = self.root.family_active
+        active[self.family] = active.get(self.family, 0) + 1
         try:
             status = self._run_chain(start, 0, resume=path)
         except BudgetExceeded, e:
@@ -1678,6 +1761,8 @@ class GraphEngine(Engine):
                         self.root.executed))
             self._save_resume(u"감시 막힘" if stuck else u"예산 초과")
             return False
+        finally:
+            active[self.family] -= 1
 
         ok = status != ABORT
         if is_root and not ok:
@@ -1744,6 +1829,8 @@ class GraphEngine(Engine):
             "reason": reason,
             "failedAt": self.failed_at,
             "failedName": self.failed_name,
+            # 변수 값도 남긴다. 이어서 실행이 처음 값으로 돌면 세던 횟수가 틀어진다.
+            "vars": self._vars_to_save(),
         }
         try:
             folder = os.path.dirname(RESUME_FILE)
@@ -1760,6 +1847,262 @@ class GraphEngine(Engine):
             return
         self.log(u"이어서 실행할 수 있습니다 - 실패한 '%s' 부터 "
                  u"(편집기의 [이어서 실행])" % (self.failed_name or u"?"))
+
+    def _family_name(self, family):
+        """가족 폴더를 파일에 적을 이름으로. 최상위 매크로의 가족이 놓인 폴더
+        (보통 Macros) 기준 상대 경로다 - 프로젝트를 옮겨도 맞는다."""
+        dirs = self.root.family_dirs
+        base = os.path.dirname(dirs.get(self.root.family, self.root.family))
+        family = dirs.get(family, family)
+        try:
+            rel = os.path.relpath(family, base)
+        except ValueError:
+            return family.replace(u"\\", u"/")
+        return rel.replace(u"\\", u"/")
+
+    def _vars_to_save(self):
+        saved = {}
+        store = self.root.var_store
+        for family in store:
+            hidden = self.root.var_secrets.get(family) or ()
+            values = dict((k, store[family][k]) for k in store[family]
+                          if k not in hidden)
+            if values:
+                saved[self._family_name(family)] = values
+        return saved
+
+    def _restore_vars(self):
+        """이어서 실행: 지난번에 남긴 이 가족의 변수 값을 되살린다.
+
+        지금 선언에 있는 이름만 받고 선언 타입으로 맞춘다. 매크로를 고친 뒤일
+        수 있어서다. 못 맞추면 기본값을 쓰고 알린다.
+        """
+        root = self.root
+        if root.saved_vars is None:
+            root.saved_vars = {}
+            try:
+                handle = open(RESUME_FILE, "rb")
+                try:
+                    saved = json.loads(handle.read().decode("utf-8"))
+                finally:
+                    handle.close()
+                if isinstance(saved.get("vars"), dict):
+                    root.saved_vars = saved["vars"]
+            except (Exception, Throwable):
+                pass
+        values = root.saved_vars.pop(self._family_name(self.family), None)
+        if not isinstance(values, dict):
+            return
+        types = graph_model.decl_types(self.macro, graph_model.VARIABLES)
+        taken = []
+        for name in sorted(values.keys()):
+            if name not in types:
+                self.log(u"이어서 실행 - 저장된 '%s' 는 지금 선언에 없어 버립니다"
+                         % name)
+                continue
+            try:
+                self.vars[name] = graph_model.coerce_param(
+                    values[name], types[name], u"저장된 변수 '%s'" % name)
+                taken.append(name)
+            except graph_model.ParamError:
+                self.log(u"이어서 실행 - 저장된 '%s' 의 값을 지금 타입으로 맞출 "
+                         u"수 없어 기본값을 씁니다" % name)
+        if taken:
+            self.log(u"이어서 실행 - 변수 값을 되살립니다: %s" % u", ".join(
+                u"%s=%s" % (k, self._show(k, self.vars[k])) for k in taken))
+
+    def _frame_state(self):
+        """이어서 실행 파일의 프레임에 함께 남길 이 호출의 상태."""
+        state = {}
+        kept = dict((k, self.locals[k]) for k in self.locals
+                    if k not in self.secrets)
+        if kept:
+            state["locals"] = kept
+        if self.node_outputs:
+            state["outputs"] = dict(
+                (k, dict(self.node_outputs[k])) for k in self.node_outputs)
+        return state
+
+    def _restore_frame(self, frame):
+        """이어서 실행: 이 호출의 지역 변수와 호출 노드가 받아 둔 출력."""
+        types = graph_model.decl_types(self.macro, graph_model.LOCALS)
+        saved = frame.get("locals")
+        if isinstance(saved, dict):
+            for name in sorted(saved.keys()):
+                if name not in types:
+                    continue
+                try:
+                    self.locals[name] = graph_model.coerce_param(
+                        saved[name], types[name], u"저장된 지역 변수 '%s'" % name)
+                except graph_model.ParamError:
+                    self.log(u"이어서 실행 - 저장된 지역 변수 '%s' 를 쓸 수 없어 "
+                             u"기본값을 씁니다" % name)
+        saved = frame.get("outputs")
+        if isinstance(saved, dict):
+            for node_id in saved:
+                if self.graph.node(node_id) is not None and \
+                        isinstance(saved[node_id], dict):
+                    self.node_outputs[node_id] = dict(saved[node_id])
+
+    # ------------------------------------------------------------- 값과 값 선
+
+    def _target_macro(self, ref):
+        """호출 대상 매크로의 dict. 못 찾으면 None. 검사와 값 핀 해석에 쓴다."""
+        if not ref:
+            return None
+        if ref not in self._target_cache:
+            path = graph_model.resolve_macro_ref(ref, self.base_dir)
+            self._target_cache[ref] = graph_model.read_macro_file(path) \
+                if path else None
+        return self._target_cache[ref]
+
+    def _literal(self, raw, ptype, where):
+        """노드에 적힌 값. {"$param": 이름} 이면 지금 값을 읽는다."""
+        if graph_model.is_param_ref(raw):
+            name = raw.get(graph_model.PARAM_REF)
+            scope = self._scope()
+            if name not in scope:
+                raise _DataError(u"%s: 참조한 '%s' 가 지금 범위에 없습니다"
+                                 % (where, name))
+            have = graph_model.readable_types(self.macro).get(name)
+            if not graph_model.pin_compatible(have, ptype):
+                raise _DataError(u"%s: '%s' (%s) 의 값은 %s 자리에 넣을 수 "
+                                 u"없습니다" % (where, name, have, ptype))
+            raw = scope[name]
+        try:
+            return graph_model.coerce_param(raw, ptype, where)
+        except graph_model.ParamError, e:
+            raise _DataError(u"%s" % e)
+
+    def _pin_value(self, node_id, pin, ptype, where):
+        """입력 핀에 값 선이 꽂혀 있으면 (True, 값), 아니면 (False, None)."""
+        link = graph_model.data_source(self.macro, node_id, pin)
+        if link is None:
+            return False, None
+        source = self.graph.node(link.get("from"))
+        if source is None:
+            raise _DataError(u"%s: 값 선의 출발 노드 %s 가 없습니다"
+                             % (where, link.get("from")))
+        stype = source.get("type")
+        self._pin_secret = False
+        have = None
+        if stype == "getVar":
+            name = source.get("name")
+            scope = self._scope()
+            if name not in scope:
+                raise _DataError(u"%s: '%s' 의 값이 지금 범위에 없습니다"
+                                 % (where, name))
+            value = scope[name]
+            have = graph_model.readable_types(self.macro).get(name)
+            self._pin_secret = name in self.secrets
+        elif stype == "call":
+            target = self._target_macro(source.get("macro"))
+            have = graph_model.decl_types(target, graph_model.OUTPUTS).get(
+                link.get("out"))
+            self._pin_secret = link.get("out") in graph_model.secret_names(
+                target or {})
+            produced = self.node_outputs.get(source.get("id"))
+            if produced is None or link.get("out") not in produced:
+                raise _DataError(
+                    u"%s: 노드 %s 의 출력 '%s' 를 읽으려 했지만 그 노드가 아직 "
+                    u"성공적으로 돌지 않았습니다"
+                    % (where, source.get("id"), link.get("out")))
+            value = produced[link.get("out")]
+        else:
+            raise _DataError(u"%s: 노드 %s 는 값을 내보내지 않습니다"
+                             % (where, source.get("id")))
+        if ptype:
+            if not graph_model.pin_compatible(have, ptype):
+                raise _DataError(u"%s: 타입이 다릅니다 (%s -> %s)"
+                                 % (where, have, ptype))
+            try:
+                value = graph_model.coerce_param(value, ptype, where)
+            except graph_model.ParamError, e:
+                raise _DataError(u"%s" % e)
+        return True, value
+
+    def _with_pins(self, node):
+        """값 핀으로 꺼내 둔 칸에 값 선이 꽂혀 있으면 그 값으로 바꾼 사본."""
+        pins = graph_model.node_pins(node)
+        if not pins:
+            return node
+        filled = None
+        for name in sorted(pins.keys()):
+            wired, value = self._pin_value(
+                node.get("id"), name, pins[name],
+                u"노드 %s 의 '%s'" % (node.get("id"), name))
+            if not wired:
+                continue
+            problem = graph_model.pin_range_problem(node.get("type"), name,
+                                                    value)
+            if problem:
+                raise _DataError(u"노드 %s: %s" % (node.get("id"), problem))
+            if filled is None:
+                filled = dict(node)
+            filled[name] = value
+            self.log(u"    값 받음: %s = %s" % (
+                name, u"(숨김)" if self._pin_secret
+                else self._param_text(value)))
+        return filled if filled is not None else node
+
+    def _set_var(self, node):
+        name = node.get("name")
+        types = graph_model.writable_types(self.macro)
+        where = u"노드 %s" % node.get("id")
+        if name not in types:
+            raise _DataError(u"%s: '%s' 는 값을 넣을 수 있는 변수가 아닙니다"
+                             % (where, name))
+        local = name in self.locals
+        if self.family in self.locked and not local:
+            raise _DataError(u"%s: 감시 매크로는 변수 '%s' 를 바꿀 수 없습니다 "
+                             u"(읽기만 됩니다)" % (where, name))
+        vtype = types[name]
+        wired, value = self._pin_value(node.get("id"), graph_model.VALUE_PIN,
+                                       vtype, where + u"의 값")
+        if not wired:
+            value = self._literal(node.get("value"), vtype, where + u"의 값")
+        target = self.locals if local else self.vars
+        before = target.get(name)
+        if (node.get("op") or "set") == "add":
+            if vtype not in ("int", "float"):
+                raise _DataError(u"%s: 더하기는 숫자 변수에만 쓸 수 있습니다"
+                                 % where)
+            value = (before or 0) + value
+        target[name] = value
+        self.log(u"    %s: %s -> %s" % (name, self._show(name, before),
+                                         self._show(name, value)))
+        return True
+
+    def _do_return(self, node):
+        """출력을 채운다. 적지 않은 출력은 선언의 기본값 그대로다."""
+        types = graph_model.decl_types(self.macro, graph_model.OUTPUTS)
+        values = node.get("values")
+        values = values if isinstance(values, dict) else {}
+        for name in sorted(types.keys()):
+            where = u"노드 %s 의 출력 '%s'" % (node.get("id"), name)
+            wired, value = self._pin_value(node.get("id"), name, types[name],
+                                           where)
+            if not wired:
+                if name not in values:
+                    continue
+                value = self._literal(values[name], types[name], where)
+            self.outputs[name] = value
+        if types:
+            self.log(u"    돌려줌: %s" % u", ".join(
+                u"%s=%s" % (k, self._show(k, self.outputs.get(k)))
+                for k in sorted(types.keys())))
+
+    def _dispatch(self, step, stype):
+        if stype == "setVar":
+            return self._set_var(step)
+        return Engine._dispatch(self, step, stype)
+
+    def _data_failed(self, node_id, node, origin, error):
+        """값을 구하지 못한 노드를 실패로 처리하고 다음 걸음을 준다."""
+        self.log(u"    값 오류: %s" % error)
+        self.stats["failed"] += 1
+        self._data_fault = True
+        return self._fail_step(node_id, node, origin)
 
     # ------------------------------------------------------------------ 실행
 
@@ -1787,9 +2130,34 @@ class GraphEngine(Engine):
         """실패한 자리를 남긴다. 가장 안쪽 것 하나만 - 밖으로 번지며
         덮어쓰면 어디서 처음 터졌는지 알 수 없다."""
         if self.root.failed_at is None:
-            self.root.failed_at = self._path_to(node_id)
+            self.root.failed_at = self._with_states(self._path_to(node_id))
             node = self.graph.node(node_id)
             self.root.failed_name = self._name(node) if node else node_id
+
+    def _with_states(self, path):
+        """실패 경로의 프레임마다 그 호출의 지역 변수와 받아 둔 출력을 붙인다.
+
+        프레임은 바깥 호출부터 차례로 쌓여 있고 '호출' 프레임을 지날 때마다
+        한 겹 안쪽 엔진으로 넘어간다. 각 엔진의 첫 프레임에만 붙인다.
+        """
+        chain = []
+        engine = self
+        while engine is not None:
+            chain.insert(0, engine)
+            engine = engine.caller
+        calls = len([f for f in path if f.get("enter") == "call"])
+        if calls != len(chain) - 1:
+            return path             # 감시 흐름처럼 사슬이 맞지 않으면 붙이지 않는다
+        index = 0
+        fresh = True
+        for frame in path:
+            if fresh:
+                frame.update(chain[index]._frame_state())
+                fresh = False
+            if frame.get("enter") == "call":
+                index += 1
+                fresh = True
+        return path
 
     def _forget_failure(self):
         """실패를 실패 핀이나 '무시하고 계속'으로 넘겼다. 기록을 지운다.
@@ -1831,11 +2199,12 @@ class GraphEngine(Engine):
         사람이 화면을 고친 뒤에는 A 부터 다시 봐야 하기 때문이다 - B 부터
         하면 A 는 영영 다시 해 보지 않는다.
         """
-        target = self._on_failure(node_id, node, origin)
+        strict, self._data_fault = self._data_fault, False
+        target = self._on_failure(node_id, node, origin, strict)
         via_pin = bool(self.graph.target(node_id, graph_model.FAIL_PIN))
         return target, ((origin or node_id) if via_pin else None)
 
-    def _on_failure(self, node_id, node, origin=None):
+    def _on_failure(self, node_id, node, origin=None, strict=False):
         """실패했을 때 다음에 갈 노드 id. None 이면 매크로를 중단한다.
 
         우선순위
@@ -1851,7 +2220,11 @@ class GraphEngine(Engine):
             self.log(u"    실패 -> 실패 경로로 진행")
             self._forget_failure()
             return target
-        if node.get("onFail") == "continue":
+        if node.get("onFail") == "continue" and strict:
+            # 값 오류는 넘기지 않는다. 틀린 값으로 계속 돌게 된다.
+            self.log(u"    값 오류는 '무시하고 계속' 으로 넘어가지 않습니다 "
+                     u"(실패 핀으로는 받을 수 있습니다)")
+        elif node.get("onFail") == "continue":
             self._forget_failure()
             carry = self.graph.target(node_id,
                                       graph_model.skip_pin(node.get("type")))
@@ -1911,6 +2284,28 @@ class GraphEngine(Engine):
                 self._log_entry(node)
                 return BREAK
 
+            if ntype in graph_model.PURE_TYPES:
+                # 값만 내보내는 노드에 실행 선이 닿았다. 검사에서 걸러지지만
+                # 손으로 고친 파일에 대비해 조용히 지나가지 않는다.
+                self.log(u"!! 노드 %s 는 실행할 수 없는 노드입니다 (값 읽기)"
+                         % node_id)
+                return ABORT
+
+            try:
+                if ntype == "return":
+                    self._log_entry(node)
+                    self.stats["steps"] += 1
+                    self._do_return(node)
+                    return RETURN
+                node = self._with_pins(node)
+            except _DataError, e:
+                node_id, fallback_of = self._data_failed(node_id, node, origin, e)
+                if node_id is None:
+                    return ABORT
+                if node_id == END_OF_CHAIN:
+                    return NORMAL
+                continue
+
             if ntype == "if":
                 self._log_entry(node)
                 self.stats["steps"] += 1
@@ -1941,8 +2336,8 @@ class GraphEngine(Engine):
                     resume=(step, inner) if step is not None
                                             and step.get("enter") == "loop"
                                          else None)
-                if status == BREAK:
-                    return BREAK
+                if status in (BREAK, RETURN):
+                    return status
                 if status == ABORT:
                     node_id, fallback_of = self._fail_step(node_id, node, origin)
                     if node_id is None:
@@ -1968,7 +2363,14 @@ class GraphEngine(Engine):
                 node_id = self.graph.target(node_id, "next")
                 continue
 
-            if not self._attempt(node):
+            try:
+                done = self._attempt(node)
+            except _DataError, e:
+                self.log(u"    값 오류: %s" % e)
+                self.stats["failed"] += 1
+                self._data_fault = True
+                done = False
+            if not done:
                 node_id, fallback_of = self._fail_step(node_id, node, origin)
                 if node_id is None:
                     return ABORT
@@ -2039,8 +2441,23 @@ class GraphEngine(Engine):
             # 호출한 쪽 것을 물려받고(형제끼리는 부모 것이 전파된다),
             # 이미지는 부모 폴더에서 찾는다. base_dir 를 부모로 두면
             # "./" 참조 해석도 가족 기준이 되어 형제 호출이 그대로 된다.
+            if data.get(graph_model.VARIABLES):
+                self.log(u"    하위 매크로 '%s' 에 변수 선언이 있습니다. 변수는 "
+                         u"부모 매크로에만 선언할 수 있습니다" % ref)
+                return self._call_failed(node)
             data = dict(data)
             data["settings"] = dict(self.macro.get("settings") or {})
+            if graph_model.is_graph(data):
+                # 변수 선언도 부모 것이다 (가족이 함께 쓴다)
+                if self.macro.get(graph_model.VARIABLES) is not None:
+                    data[graph_model.VARIABLES] = \
+                        self.macro.get(graph_model.VARIABLES)
+            else:
+                problems = graph_model.tree_data_problems(data, self.macro)
+                if problems:
+                    for line in problems:
+                        self.log(u"    %s" % line)
+                    return self._call_failed(node)
             sub_dir = target_owner
         stack.append(key)
         indent = u"    " * (len(stack))
@@ -2051,7 +2468,21 @@ class GraphEngine(Engine):
         # 반복 변수를 넘기는 {"$param": 이름} 을 지금 값으로 바꾼다.
         # 범위에 없으면 여기서 멈춘다 - 비워서 넘기면 왜 안 먹는지 찾을 수 없다.
         supplied, trouble = graph_model.resolve_args(node.get("args"),
-                                                     self.params)
+                                                     self._scope())
+        # 값 선이 꽂힌 입력은 선이 우선한다
+        try:
+            for decl in graph_model.declared_params(data):
+                pname = decl.get("name")
+                if not pname:
+                    continue
+                wired, value = self._pin_value(
+                    node.get("id"), pname, decl.get("type"),
+                    u"넘길 값 '%s'" % pname)
+                if wired:
+                    supplied[pname] = value
+        except _DataError, e:
+            trouble = list(trouble) + [u"%s" % e]
+            self._data_fault = True
         if trouble:
             for line in trouble:
                 self.log(u"    매개변수 오류: %s" % line)
@@ -2067,9 +2498,12 @@ class GraphEngine(Engine):
             stack.pop()
             return self._call_failed(node)
         if bound:
+            hidden = graph_model.secret_names(data)
             self.log(u"    매개변수: %s"
-                     % u", ".join(u"%s=%s" % (k, self._param_text(bound[k]))
-                                  for k in sorted(bound.keys())))
+                     % u", ".join(u"%s=%s" % (
+                         k, u"(숨김)" if k in hidden
+                         else self._param_text(bound[k]))
+                         for k in sorted(bound.keys())))
 
         # 호출된 매크로의 감시는 그 매크로가 도는 동안만 바깥 감시 뒤에 붙는다.
         watching = False
@@ -2095,6 +2529,8 @@ class GraphEngine(Engine):
                              u"없습니다. 처음부터 돕니다")
                 sub = Engine(data, sub_dir, sub_logger, params=bound)
             sub.watch = self.watch
+            sub.locked = self.locked
+            sub.caller = self
             ok = sub.run()
         finally:
             self.root.frames.pop()
@@ -2104,9 +2540,63 @@ class GraphEngine(Engine):
 
         self.stats["failed"] += sub.stats.get("failed", 0)
         if not ok:
+            # 실패한 호출의 출력은 믿을 수 없다. 지난번 값도 남기지 않는다.
+            self.node_outputs.pop(node.get("id"), None)
             self.log(u"    호출한 매크로가 실패했습니다: %s" % ref)
+            if isinstance(node.get("into"), dict) and node.get("into"):
+                self.log(u"    실패해서 출력을 받지 못했습니다. 받을 변수(%s)는 "
+                         u"그대로입니다" % u", ".join(
+                             u"%s" % node["into"][k]
+                             for k in sorted(node["into"].keys())))
+            return self._call_failed(node)
+        produced = dict(getattr(sub, "outputs", None) or {})
+        hidden = graph_model.secret_names(data)
+        self.node_outputs[node.get("id")] = produced
+        if produced:
+            self.log(u"    받은 출력: %s" % u", ".join(
+                u"%s=%s" % (k, u"(숨김)" if k in hidden
+                            else self._param_text(produced[k]))
+                for k in sorted(produced.keys())))
+        if not self._take_outputs(node, produced, hidden):
+            # 받는 데 실패한 호출도 실패한 호출이다. 출력을 남겨 두면 값 선으로
+            # 읽는 쪽이 성공한 줄 안다.
+            self.node_outputs.pop(node.get("id"), None)
+            self._data_fault = True
             return self._call_failed(node)
         self.log(u"    호출 완료: %s" % ref)
+        return True
+
+    def _take_outputs(self, node, produced, hidden):
+        """호출 노드의 `into` 대로 출력을 변수에 넣는다. 하나라도 못 넣으면
+        아무것도 넣지 않고 False."""
+        into = node.get("into")
+        if not isinstance(into, dict) or not into:
+            return True
+        types = graph_model.writable_types(self.macro)
+        ready = []
+        for out in sorted(into.keys()):
+            var = into[out]
+            if out not in produced or var not in types:
+                self.log(u"    출력 '%s' 를 변수 '%s' 에 넣지 못했습니다"
+                         % (out, var))
+                return False
+            if self.family in self.locked and var not in self.locals:
+                self.log(u"    감시 매크로는 변수 '%s' 를 바꿀 수 없습니다 "
+                         u"(읽기만 됩니다)" % var)
+                return False
+            try:
+                value = graph_model.coerce_param(
+                    produced[out], types[var], u"출력 '%s'" % out)
+            except graph_model.ParamError, e:
+                self.log(u"    %s" % e)
+                return False
+            ready.append((out, var, value))
+        for out, var, value in ready:
+            target = self.locals if var in self.locals else self.vars
+            target[var] = value
+            self.log(u"    %s = %s" % (
+                var, u"(숨김)" if (out in hidden or var in self.secrets)
+                else self._param_text(value)))
         return True
 
     def _call_failed(self, node):
@@ -2159,8 +2649,8 @@ class GraphEngine(Engine):
                     self.log(u"    %d/%d" % (i + 1, count))
                     status = self._body(body_start, depth, inner)
                     inner = None
-                    if status == ABORT:
-                        return ABORT
+                    if status in (ABORT, RETURN):
+                        return status
                     if status == BREAK:
                         self.log(u"    break")
                         return NORMAL
@@ -2195,8 +2685,8 @@ class GraphEngine(Engine):
                     self.log(u"    %d (최대 %d)" % (i, limit))
                     status = self._body(body_start, depth, inner)
                     inner = None
-                    if status == ABORT:
-                        return ABORT
+                    if status in (ABORT, RETURN):
+                        return status
                     if status == BREAK:
                         self.log(u"    break")
                         return NORMAL
@@ -2245,8 +2735,8 @@ class GraphEngine(Engine):
                     index + 1, len(values), name, self._param_text(value)))
                 status = self._body(body_start, depth, inner)
                 inner = None
-                if status == ABORT:
-                    return ABORT
+                if status in (ABORT, RETURN):
+                    return status
                 if status == BREAK:
                     self.log(u"    break")
                     return NORMAL
@@ -2468,6 +2958,11 @@ class WatchManager(object):
                 body = Engine(handler.macro, handler.base_dir, body_logger,
                               params=params)
             body.watch = None
+            # 본 흐름이 쓰고 있는 가족의 변수는 감시가 읽기만 한다. 감시가 부른
+            # 매크로도 이 목록을 물려받는다.
+            body.locked = set(
+                family for family in getattr(root, "family_active", {})
+                if root.family_active[family] > 0)
             ok = body.run()
         finally:
             root.failed_at, root.failed_name = saved
@@ -2503,8 +2998,19 @@ def _adopt_parent_context(macro, base_dir):
     except (Exception, Throwable), e:
         raise MacroError(u"부모 매크로를 읽지 못했습니다: %s: %s"
                          % (parent_path, e))
+    if macro.get(graph_model.VARIABLES):
+        raise MacroError(u"하위 매크로에는 변수를 선언할 수 없습니다. 변수는 부모 "
+                         u"매크로에만 선언합니다: %s" % base_dir)
     macro = dict(macro)
     macro["settings"] = dict(parent.get("settings") or {})
+    if graph_model.is_graph(macro):
+        # 변수는 부모가 선언한다. 단독으로 돌릴 때는 선언의 기본값에서 시작한다.
+        if parent.get(graph_model.VARIABLES) is not None:
+            macro[graph_model.VARIABLES] = parent.get(graph_model.VARIABLES)
+    else:
+        problems = graph_model.tree_data_problems(macro, parent)
+        if problems:
+            raise MacroError(u"; ".join(problems))
     return macro, root_dir, root_dir
 
 
@@ -2588,6 +3094,8 @@ def make_engine(macro, base_dir, logger=None, start_node=None, params=None,
     if adopted:
         engine.log(u"하위 매크로 - 부모(%s)의 설정과 이미지 폴더를 사용합니다"
                    % os.path.basename(adopted))
+        if macro.get(graph_model.VARIABLES):
+            engine.log(u"단독 실행 - 부모의 변수는 기본값에서 시작합니다")
     for line in notes:
         engine.log(line)
     return engine

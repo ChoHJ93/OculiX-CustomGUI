@@ -720,6 +720,281 @@ check("점검 항목마다 상태가 있다",
                           envcheck.INFO) for r in _res))
 
 
+# --------------------------------------------------------------- 변수·출력·값 선
+
+section("변수·출력·값 선 (graph_model)")
+
+import copy as _copy
+
+
+def _g(nodes, links=(), **extra):
+    data = graph_model.blank(u"t")
+    data["nodes"] = [dict(n) for n in nodes]
+    data["links"] = [{"from": a, "pin": p, "to": b} for a, p, b in links]
+    data["entry"] = nodes[0]["id"] if nodes else None
+    data.update(extra)
+    return data
+
+
+def _errs(data, family=None, resolver=None):
+    return graph_model.Graph(data).validate(family, resolver)
+
+
+_VARS = [{"name": "count", "type": "int", "default": 2},
+         {"name": "word", "type": "string"}]
+
+_e, _w = _errs(_g([{"id": "n1", "type": "log", "message": "x"}]))
+check("새 필드가 없는 매크로는 오류도 경고도 늘지 않는다", not _e and not _w,
+      "%s %s" % (_e, _w))
+check("기본값이 없으면 타입의 빈 값에서 시작한다",
+      graph_model.initial_values({"variables": _VARS}, "variables")
+      == {"count": 2, "word": u""})
+check("읽을 수 있는 이름: 변수·입력·지역 변수·반복 변수",
+      set(graph_model.readable_types(
+          _g([{"id": "n1", "type": "repeat",
+               "forEach": {"param": "i", "type": "int", "values": [1]}}],
+             params=[{"name": "p", "type": "bool"}],
+             locals=[{"name": "t", "type": "float"}]),
+          {"variables": _VARS}).keys()) == {"count", "word", "p", "t", "i"})
+check("값을 넣을 수 있는 이름: 변수와 지역 변수뿐",
+      set(graph_model.writable_types(
+          _g([], params=[{"name": "p", "type": "bool"}],
+             locals=[{"name": "t", "type": "float"}]),
+          {"variables": _VARS}).keys()) == {"count", "word", "t"})
+check("정수 -> 실수만 자동으로 잇는다",
+      graph_model.pin_compatible("int", "float")
+      and not graph_model.pin_compatible("float", "int")
+      and not graph_model.pin_compatible("string", "int"))
+check("타입 색이 네 타입 모두에 있고 서로 다르다",
+      len(set(graph_model.data_type_color(t)
+              for t in graph_model.PARAM_TYPES)) == 4)
+
+_e, _ = _errs(_g([{"id": "n1", "type": "setVar", "name": "count", "value": 1}],
+                 variables=[{"name": "mine", "type": "int"}]),
+              family={"variables": _VARS})
+check("하위 매크로 파일의 변수 선언은 오류다",
+      any(u"하위 매크로에는 변수를 선언할 수 없습니다" in m for m in _e), "%s" % _e)
+_e, _ = _errs(_g([{"id": "n1", "type": "setVar", "name": "count", "value": 1}]),
+              family={"variables": _VARS})
+check("하위 매크로는 부모(family)의 변수에 값을 넣을 수 있다", not _e, "%s" % _e)
+_e, _ = _errs(_g([{"id": "n1", "type": "log", "message": "x"}],
+                 params=[{"name": "count", "type": "int", "default": 0}]),
+              family={"variables": _VARS})
+check("부모 변수와 하위 입력의 이름이 겹치면 오류다",
+      any(u"함께 씁니다" in m for m in _e), "%s" % _e)
+_e, _ = _errs(_g([{"id": "n1", "type": "setVar", "name": "word", "op": "add",
+                   "value": "a"}], variables=_VARS))
+check("문자열 변수에 더하기는 오류다",
+      any(u"더하기는 숫자 변수에만" in m for m in _e), "%s" % _e)
+_e, _ = _errs(_g([{"id": "n1", "type": "setVar", "name": "count",
+                   "value": {"$param": "word"}}], variables=_VARS))
+check("$이름 의 타입이 다르면 오류다",
+      any(u"자리에 넣을 수 없습니다" in m for m in _e), "%s" % _e)
+_e, _ = _errs(_g([{"id": "n1", "type": "return", "values": {"nope": 1}}],
+                 outputs=[{"name": "found", "type": "bool"}]))
+check("선언에 없는 출력을 돌려주면 오류다",
+      any(u"이 매크로의 출력이 아닙니다" in m for m in _e), "%s" % _e)
+
+_target = {"params": [{"name": "slot", "type": "int"}],
+           "outputs": [{"name": "found", "type": "bool"}]}
+_resolve = lambda ref: _target if ref == "T" else None
+_e, _ = _errs(_g([{"id": "n1", "type": "call", "macro": "T",
+                   "into": {"found": "count"}}], variables=_VARS),
+              resolver=_resolve)
+check("출력과 받을 변수의 타입이 다르면 오류다",
+      any(u"타입이 다릅니다" in m for m in _e), "%s" % _e)
+_e, _ = _errs(_g([{"id": "n1", "type": "call", "macro": "T",
+                   "into": {"gone": "count"}}], variables=_VARS),
+              resolver=_resolve)
+check("대상에 없는 출력을 받으려 하면 오류다",
+      any(u"출력이 없습니다" in m for m in _e), "%s" % _e)
+
+_wired = _g([{"id": "n1", "type": "if",
+              "condition": {"type": "paramCompare", "param": "count",
+                            "op": "==", "value": 1}},
+             {"id": "n2", "type": "call", "macro": "T"},
+             {"id": "n3", "type": "setVar", "name": "count", "value": 0}],
+            links=[("n1", "true", "n2"), ("n1", "false", "n3"),
+                   ("n2", "next", "n3")],
+            variables=_VARS + [{"name": "flag", "type": "bool"}],
+            dataLinks=[{"from": "n2", "out": "found", "to": "n3",
+                        "in": "value"}])
+_e, _w = _errs(_wired, resolver=_resolve)
+check("값 선의 타입이 다르면 오류다 (참/거짓 -> 정수)",
+      any(u"타입이 다릅니다" in m for m in _e), "%s" % _e)
+check("호출을 거치지 않고 닿는 값 선을 경고한다",
+      any(u"그 호출을 거치지 않고도" in m for m in _w), "%s" % _w)
+_straight = _copy.deepcopy(_wired)
+_straight["links"] = [{"from": "n1", "pin": "true", "to": "n2"},
+                      {"from": "n2", "pin": "next", "to": "n3"}]
+check("호출을 반드시 거치면 경고하지 않는다",
+      not graph_model.stale_reads(_straight))
+check("고른 노드부터 실행: 그 노드가 호출 뒤면 값을 못 읽는다",
+      len(graph_model.stale_reads(_straight, "n3")) == 1)
+
+_g1 = graph_model.Graph(_g([{"id": "n1", "type": "log", "message": "x"},
+                           {"id": "n2", "type": "log", "message": "y"}]))
+_g1.connect_data("n1", "a", "n2", "b")
+_g1.connect_data("n1", "c", "n2", "b")
+check("입력 하나에는 값 선 하나 (새로 이으면 갈린다)",
+      _g1.data.get("dataLinks") == [{"from": "n1", "out": "c", "to": "n2",
+                                     "in": "b"}])
+_g1.disconnect_data("n2", "b")
+check("값 선을 다 지우면 빈 목록을 남기지 않는다",
+      "dataLinks" not in _g1.data)
+_g1.connect_data("n1", "a", "n2", "b")
+_g1.remove_node("n1")
+check("노드를 지우면 그 값 선도 지워진다", "dataLinks" not in _g1.data)
+_g2 = graph_model.Graph(graph_model.blank(u"t"))
+_g2.add_node({"id": "g1", "type": "getVar", "name": "count"}, 0, 0)
+check("값 읽기 노드는 시작 노드가 되지 않는다", not _g2.entry)
+
+_outs = [{"name": "found", "type": "bool"}]
+check("출력이 있는데 돌려주기 없이 끝나는 길을 찾는다",
+      graph_model.ends_without_return(
+          _g([{"id": "n1", "type": "if", "condition": {}},
+              {"id": "n2", "type": "return"},
+              {"id": "n3", "type": "log", "message": "x"}],
+             links=[("n1", "true", "n2"), ("n1", "false", "n3")],
+             outputs=_outs)) == ["n3"])
+check("모든 길이 돌려주기로 끝나면 없다",
+      graph_model.ends_without_return(
+          _g([{"id": "n1", "type": "log", "message": "x"},
+              {"id": "n2", "type": "return"}],
+             links=[("n1", "next", "n2")], outputs=_outs)) == [])
+check("출력을 선언하지 않았으면 따지지 않는다",
+      graph_model.ends_without_return(
+          _g([{"id": "n1", "type": "log", "message": "x"}])) == [])
+check("반복 본문 안에서 끊긴 자리는 끝이 아니다",
+      graph_model.ends_without_return(
+          _g([{"id": "n1", "type": "repeat", "times": 2},
+              {"id": "n2", "type": "log", "message": "x"},
+              {"id": "n3", "type": "return"}],
+             links=[("n1", "body", "n2"), ("n1", "completed", "n3")],
+             outputs=_outs)) == [])
+
+check("꺼낼 수 있는 칸: 대기 시간, 글자, 로그, 반복 횟수, 제한시간",
+      set(graph_model.pinnable("wait")) == {"seconds"}
+      and set(graph_model.pinnable("type")) == {"text"}
+      and set(graph_model.pinnable("log")) == {"message"}
+      and set(graph_model.pinnable("repeat")) == {"times"}
+      and set(graph_model.pinnable("waitImage")) == {"timeout"}
+      and not graph_model.pinnable("call") and not graph_model.pinnable("click"))
+check("꺼낼 수 있는 칸은 그 노드 스키마에 실제로 있는 칸이다",
+      all(name in [f["name"] for f in schema.STEP_TYPES[ntype]["fields"]]
+          for ntype in graph_model.PINNABLE
+          for name in graph_model.PINNABLE[ntype]))
+check("목록 밖의 칸을 값 핀으로 꺼내면 오류다",
+      graph_model.validate_pins(_g([{"id": "n1", "type": "call",
+                                     "pins": {"macro": "string"}}])) != [])
+check("값 핀의 타입이 표와 다르면 오류다",
+      graph_model.validate_pins(_g([{"id": "n1", "type": "wait",
+                                     "pins": {"seconds": "string"}}])) != [])
+check("범위를 벗어난 값을 알린다",
+      graph_model.pin_range_problem("wait", "seconds", -1)
+      and not graph_model.pin_range_problem("wait", "seconds", 0)
+      and not graph_model.pin_range_problem("log", "message", u"x"))
+
+check("트리 형식: 변수 선언과 값 노드를 막는다",
+      len(graph_model.tree_data_problems(
+          {"variables": _VARS, "steps": [{"type": "setVar"}]})) == 2)
+check("트리 형식 하위 매크로가 부모 변수를 읽으면 막는다",
+      len(graph_model.tree_data_problems(
+          {"steps": [{"type": "if", "condition": {
+              "type": "not", "condition": {"type": "paramCompare",
+                                           "param": "count"}}}]},
+          {"variables": _VARS})) == 1)
+check("트리 형식: 자기 입력을 읽는 것은 그대로 된다",
+      graph_model.tree_data_problems(
+          {"params": [{"name": "count", "type": "int"}],
+           "steps": [{"type": "if", "condition": {"type": "paramCompare",
+                                                  "param": "count"}}]},
+          {"variables": _VARS}) == [])
+
+_plain = _g([{"id": "n1", "type": "call", "macro": "T", "args": {"slot": 1}}],
+            params=[{"name": "p", "type": "int"}])
+check("입력만 쓰는 매크로에는 requires 를 적지 않는다",
+      "requires" not in graph_model.stamp_requires(_copy.deepcopy(_plain)))
+for _label, _extra in (("변수 선언", {"variables": _VARS}),
+                       ("출력 선언", {"outputs": _outs}),
+                       ("값 선", {"dataLinks": [{"from": "a", "to": "b"}]})):
+    _m = _copy.deepcopy(_plain)
+    _m.update(_extra)
+    check("requires 를 적는다: %s" % _label,
+          graph_model.stamp_requires(_m).get("requires") == "variables")
+_m = _copy.deepcopy(_plain)
+_m["nodes"][0]["into"] = {"found": "x"}
+check("requires 를 적는다: 출력 받기",
+      graph_model.stamp_requires(_m).get("requires") == "variables")
+_m["nodes"][0].pop("into")
+check("쓰지 않게 되면 requires 를 지운다",
+      "requires" not in graph_model.stamp_requires(_m))
+check("모르는 requires 값은 검사 오류다",
+      any(u"모르는 기능(warp)" in m
+          for m in _errs(_g([{"id": "n1", "type": "log", "message": "x"}],
+                            requires=["variables", "warp"]))[0]))
+
+check("값 숨기기: secret 이 붙은 이름만",
+      graph_model.secret_names(
+          {"params": [{"name": "pw", "type": "string", "secret": True},
+                      {"name": "id", "type": "string"}]},
+          {"variables": [{"name": "token", "type": "string",
+                          "secret": True}]}) == {"pw", "token"})
+
+# 이름 바꾸기가 고치는 자리
+_r = _g([{"id": "n1", "type": "if",
+          "condition": {"type": "all", "conditions": [
+              {"type": "paramCompare", "param": "count", "op": "==", "value": 1},
+              {"type": "not", "condition": {"type": "paramCompare",
+                                            "param": "count"}}]}},
+         {"id": "n2", "type": "setVar", "name": "count",
+          "value": {"$param": "count"}},
+         {"id": "n3", "type": "getVar", "name": "count"},
+         {"id": "n4", "type": "call", "macro": "T",
+          "args": {"slot": {"$param": "count"}, "other": {"$param": "word"}},
+          "into": {"found": "count"}},
+         {"id": "n5", "type": "return", "values": {"found": {"$param": "count"}}},
+         {"id": "n6", "type": "repeat",
+          "while": {"type": "paramCompare", "param": "count"}}],
+        variables=_copy.deepcopy(_VARS))
+check("변수 이름 바꾸기: 조건·값 넣기·값 읽기·넘길 값·받는 변수·돌려주는 값",
+      graph_model.rename_uses(_r, "count", "n") == 9, "")
+check("다른 이름은 건드리지 않는다",
+      _r["nodes"][3]["args"]["other"] == {"$param": "word"}
+      and _r["nodes"][3]["into"] == {"found": "n"}
+      and "count" not in json.dumps(_r["nodes"]))
+check("선언 이름 바꾸기",
+      graph_model.rename_decl(_r, "variables", "count", "n") == 1
+      and graph_model.decl_names(_r, "variables") == ["n", "word"])
+
+_c = _g([{"id": "n1", "type": "call", "macro": "T", "args": {"slot": 1},
+          "into": {"found": "flag"}},
+         {"id": "n2", "type": "call", "macro": "U", "args": {"slot": 2}},
+         {"id": "g1", "type": "getVar", "name": "count"},
+         {"id": "n3", "type": "setVar", "name": "flag", "value": False}],
+        dataLinks=[{"from": "g1", "out": "value", "to": "n1", "in": "slot"},
+                   {"from": "n1", "out": "found", "to": "n3", "in": "value"}])
+_is_t = lambda ref: ref == "T"
+check("호출하는 쪽의 입력 이름: 넘길 값과 값 선",
+      graph_model.rename_call_io(_c, _is_t, "params", "slot", "index") == 2
+      and _c["nodes"][0]["args"] == {"index": 1}
+      and _c["dataLinks"][0]["in"] == "index")
+check("다른 매크로를 부르는 호출은 건드리지 않는다",
+      _c["nodes"][1]["args"] == {"slot": 2})
+check("호출하는 쪽의 출력 이름: 받는 자리와 값 선",
+      graph_model.rename_call_io(_c, _is_t, "outputs", "found", "ok") == 2
+      and _c["nodes"][0]["into"] == {"ok": "flag"}
+      and _c["dataLinks"][1]["out"] == "ok")
+_o = _g([{"id": "g1", "type": "getVar", "name": "count"},
+         {"id": "n1", "type": "return", "values": {"found": True}}],
+        outputs=_copy.deepcopy(_outs),
+        dataLinks=[{"from": "g1", "out": "value", "to": "n1", "in": "found"}])
+check("출력을 선언한 쪽: 돌려주기 노드의 값과 값 선",
+      graph_model.rename_output_uses(_o, "found", "ok") == 2
+      and _o["nodes"][1]["values"] == {"ok": True}
+      and _o["dataLinks"][0]["in"] == "ok")
+
+
 # --------------------------------------------------------------- 결과
 
 print("")
