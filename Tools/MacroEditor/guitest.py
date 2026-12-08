@@ -3823,6 +3823,229 @@ finally:
     app.macro.dirty = False
 
 
+section(u"값 줄에서 변수 만들기, 실행 중 지금 값")
+
+import livevalues
+
+_pm_tmp = tempfile.mkdtemp(prefix="promote_")
+_pm_macros = os.path.join(_pm_tmp, "Macros")
+_pm_saved_dir = macro_editor.MACROS_DIR
+macro_editor.MACROS_DIR = _pm_macros
+try:
+    app.macro = model.Macro(dict(
+        graph_model.blank(u"만들기 시험"),
+        variables=[{"name": "word", "type": "string"},
+                   {"name": "seconds2", "type": "int"}]))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+    root.update_idletasks()
+    _pm_cv = app.canvas_view
+    _pm_g = app.graph
+    _pm_w1 = _pm_g.add_node(dict(schema.new_step("wait"), seconds=1.5,
+                                 pins={"seconds": "float"}), 400, 40)
+    _pm_w2 = _pm_g.add_node(dict(schema.new_step("wait"), seconds=0,
+                                 pins={"seconds": "float"}), 400, 240)
+    _pm_set = _pm_g.add_node({"type": "setVar", "name": "word",
+                              "value": u"안녕"}, 400, 440)
+    _pm_plain = _pm_g.add_node(schema.new_step("wait"), 400, 640)
+    _pm_cv.redraw()
+
+    app._sync_history_owner()
+    app.history.reset(app.macro.data)
+    _pm_name = app.promote_pin(_pm_w1["id"], "seconds")
+    _pm_decls = dict((d["name"], d) for d in app.macro.data["variables"])
+    check(u"값 줄에서 만든 변수가 선언에 생긴다 (적혀 있던 값이 기본값)",
+          _pm_name == "seconds"
+          and _pm_decls.get("seconds") == {"name": "seconds", "type": "float",
+                                           "default": 1.5}
+          and app.macro.dirty, u"%r %r" % (_pm_name, _pm_decls))
+    _pm_src = _pm_g.data_source(_pm_w1["id"], "seconds")
+    _pm_reader = _pm_g.node(_pm_src["from"]) if _pm_src else None
+    check(u"값 읽기 노드가 생겨 그 값 줄에 값 선으로 이어진다",
+          _pm_reader is not None and _pm_reader.get("type") == "getVar"
+          and _pm_reader.get("name") == "seconds"
+          and _pm_src.get("out") == graph_model.VALUE_PIN,
+          u"%r %r" % (_pm_src, _pm_reader))
+    check(u"값 읽기 노드는 받는 노드의 왼쪽에 놓인다",
+          _pm_reader is not None
+          and _pm_cv._pos(_pm_reader)[0] + node_canvas.NODE_W
+          < _pm_cv._pos(_pm_w1)[0])
+    check(u"만든 뒤에도 원래 노드가 골라져 있다",
+          _pm_cv.selected_nodes and list(_pm_cv.selected_nodes) == [_pm_w1["id"]])
+    check(u"변수 패널에 새 변수가 보인다",
+          "seconds" in [d.get("name") for d in
+                        graph_model.declared(app.macro.data,
+                                             graph_model.VARIABLES)]
+          and _pm_cv.value_rows(_pm_w1)[0][3] == "wired")
+    _pm_e, _pm_w = _pm_g.validate()
+    check(u"만든 결과가 검사를 통과한다",
+          not [e for e in _pm_e if u"값" in e or u"변수" in e], u"%r" % (_pm_e,))
+
+    _pm_count = len(app.macro.data["variables"])
+    check(u"이미 선이 꽂힌 값 줄에서는 만들지 않는다",
+          app.promote_pin(_pm_w1["id"], "seconds") is None
+          and len(app.macro.data["variables"]) == _pm_count)
+    check(u"값 줄이 없는 칸에서는 만들지 않는다",
+          app.promote_pin(_pm_plain["id"], "seconds") is None
+          and len(app.macro.data["variables"]) == _pm_count)
+    _pm_name2 = app.promote_pin(_pm_w2["id"], "seconds")
+    _pm_decls = dict((d["name"], d) for d in app.macro.data["variables"])
+    check(u"같은 이름이 있으면 번호를 붙인다 (0 은 기본값으로 적지 않는다)",
+          _pm_name2 == "seconds3"
+          and _pm_decls.get("seconds3") == {"name": "seconds3", "type": "float"},
+          u"%r %r" % (_pm_name2, _pm_decls.get(_pm_name2)))
+    _pm_name3 = app.promote_pin(_pm_set["id"], graph_model.VALUE_PIN)
+    _pm_decls = dict((d["name"], d) for d in app.macro.data["variables"])
+    check(u"값 넣기 노드의 값도 변수로 만든다 (문자열)",
+          _pm_name3 == "value"
+          and _pm_decls.get("value") == {"name": "value", "type": "string",
+                                         "default": u"안녕"},
+          u"%r %r" % (_pm_name3, _pm_decls.get("value")))
+
+    app._commit_history()
+    _pm_nodes = len(_pm_g.nodes)
+    check(u"변수 만들기를 실행 취소하면 선언, 노드, 값 선이 함께 사라진다",
+          app.undo()
+          and [d["name"] for d in app.macro.data["variables"]]
+          == ["word", "seconds2"]
+          and not app.macro.data.get("dataLinks")
+          and len(app.graph.nodes) == _pm_nodes - 3,
+          u"%r" % (app.macro.data.get("variables"),))
+
+    # --- 하위 매크로에서는 지역 변수
+    _pm_sub = dict(graph_model.blank(u"Step"),
+                   nodes=[{"id": "n1", "type": "wait", "seconds": 0.5,
+                           "pins": {"seconds": "float"},
+                           "ui": {"x": 400, "y": 40}}], entry="n1")
+    _pm_sub.pop("settings", None)
+    _vv_save(os.path.join(_pm_macros, "Fam"), dict(
+        graph_model.blank(u"Fam"),
+        variables=[{"name": "seconds", "type": "int"}]))
+    _pm_sub_path = _vv_save(os.path.join(_pm_macros, "Fam", "Step"), _pm_sub)
+    app.macro.dirty = False
+    app.macro = model.Macro.load(_pm_sub_path)
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    _pm_name4 = app.promote_pin("n1", "seconds")
+    check(u"하위 매크로에서는 지역 변수로 만든다 (부모의 변수 이름을 피한다)",
+          _pm_name4 == "seconds2"
+          and app.macro.data.get("locals") == [
+              {"name": "seconds2", "type": "float", "default": 0.5}]
+          and "variables" not in app.macro.data
+          and app.graph.data_source("n1", "seconds") is not None,
+          u"%r %r" % (_pm_name4, app.macro.data.get("locals")))
+    check(u"도움말에 변수 만들기와 값 목록이 있다",
+          u"이 값을 변수로 만들기" in macro_editor.SHORTCUT_HELP
+          and u"실행 로그 옆의 값 목록" in macro_editor.SHORTCUT_HELP)
+
+    # --- 실행 중 지금 값: 로그 줄 읽기
+    _lv = livevalues.Tracker()
+    _lv.declare({"variables": [
+        {"name": "count", "type": "int", "default": 2},
+        {"name": "ratio", "type": "float", "default": 2},
+        {"name": "word", "type": "string"},
+        {"name": "flag", "type": "bool"},
+        {"name": "key", "type": "string", "default": "abc", "secret": True}]},
+        graph_model.VARIABLES)
+    _lv.declare({"locals": [{"name": "tries", "type": "int"},
+                            {"name": "count", "type": "int"}]},
+                graph_model.LOCALS)
+    check(u"값 목록: 처음에는 선언의 기본값이 엔진과 같은 모양으로 보인다",
+          _lv.rows() == [("count", u"변수", u"2", 0), ("ratio", u"변수", u"2.0", 0),
+                         ("word", u"변수", u'""', 0), ("flag", u"변수", u"false", 0),
+                         ("key", u"변수", u"(숨김)", 0),
+                         ("tries", u"지역 변수", u"0", 0)], u"%r" % (_lv.rows(),))
+    check(u"값 목록: 값 넣기 줄이 그 변수의 값을 바꾼다",
+          _lv.feed(u"    count: 2 -> 3") == ["count"]
+          and _lv.values["count"] == u"3" and _lv.changes["count"] == 1)
+    check(u"값 목록: 엔진이 줄 앞에 붙이는 시각은 떼고 읽는다",
+          _lv.feed(u"[15:15:12]     count: 3 -> 3") == ["count"]
+          and _lv.feed(u"[15:15:12] --> 값 넣기 (n3)") == []
+          and _lv.changes["count"] == 2)
+    check(u"값 목록: 선언에 없는 이름과 다른 모양의 줄은 지나친다",
+          _lv.feed(u"    other: 1 -> 2") == []
+          and _lv.feed(u"    1/3  count = 1") == []
+          and _lv.feed(u"count: 1 -> 2") == []
+          and _lv.feed(u"--> 값 넣기 [n3]") == []
+          and _lv.values["count"] == u"3")
+    check(u"값 목록: 값 안에 화살표가 있어도 새 값을 제대로 가른다",
+          _lv.feed(u'    word: "" -> "a -> b"') == ["word"]
+          and _lv.values["word"] == u'"a -> b"', u"%r" % (_lv.values["word"],))
+    check(u"값 목록: 호출의 출력을 받은 줄도 읽는다",
+          _lv.feed(u"    tries = 7") == ["tries"] and _lv.values["tries"] == u"7")
+    check(u"값 목록: 숨긴 값은 숨긴 채로 보인다",
+          _lv.feed(u"    key: (숨김) -> (숨김)") == ["key"]
+          and _lv.values["key"] == u"(숨김)")
+    check(u"값 목록: 이어서 실행이 되살린 값을 읽는다 (값에 쉼표가 있어도)",
+          sorted(_lv.feed(u"[09:00:01] " + livevalues.RESTORED
+                          + u'count=4, word="x, y"'))
+          == ["count", "word"] and _lv.values["count"] == u"4"
+          and _lv.values["word"] == u'"x, y"', u"%r" % (_lv.values,))
+
+    # --- 실행 중 지금 값: 화면
+    app.macro.dirty = False
+    app.macro = model.Macro(dict(
+        graph_model.blank(u"값 목록 시험"),
+        variables=[{"name": "count", "type": "int", "default": 2},
+                   {"name": "word", "type": "string"}],
+        locals=[{"name": "tries", "type": "int"}]))
+    app.current_path = None
+    app.apply_mode()
+    app.show_panel("log")
+    root.update()
+    check(u"실행 전에는 값 목록이 보이지 않는다",
+          app.live is None and app.live_frame.winfo_manager() == "")
+    app._live_begin()
+    root.update()
+    check(u"실행을 시작하면 값 목록에 변수와 지역 변수가 기본값으로 뜬다",
+          app.live_frame.winfo_manager() == "pack"
+          and list(app.live_list.get_children()) == ["count", "word", "tries"]
+          and app.live_list.item("count", "values")[0] == "2",
+          u"%r" % (app.live_list.get_children(),))
+    app._live_feed(u"--> 값 넣기 [n2]")
+    app._live_feed(u"[15:15:12]     count: 2 -> 5")
+    check(u"값 넣기 노드가 돌면 목록의 그 변수 값이 바뀌고 표시가 붙는다",
+          app.live_list.item("count", "values")[0] == "5"
+          and "fresh" in app.live_list.item("count", "tags")
+          and not app.live_list.item("word", "tags"))
+    app._live_feed(u'    word: "" -> "가"')
+    check(u"다음에 바뀐 변수로 표시가 옮겨 간다",
+          "fresh" in app.live_list.item("word", "tags")
+          and "changed" in app.live_list.item("count", "tags"))
+    app.dock.rebuild() if hasattr(app.dock, "rebuild") else None
+    root.update()
+    check(u"패널이 다시 지어져도 값이 남는다",
+          app.live_list.item("count", "values")[0] == "5")
+    app.macro.dirty = False
+    app.macro = model.Macro.load(_pm_sub_path)
+    app.current_path = None
+    app.apply_mode()
+    root.update()
+    check(u"다른 매크로를 열면 지난 실행의 값 목록을 치운다",
+          app.live is None and app.live_frame.winfo_manager() == "")
+    app.macro.dirty = False
+    app.macro = model.Macro(graph_model.blank(u"변수 없음"))
+    app.current_path = None
+    app.apply_mode()
+    app._live_begin()
+    root.update()
+    check(u"변수가 없는 매크로를 실행하면 값 목록이 보이지 않는다",
+          app.live_frame.winfo_manager() == "")
+    app.live = None
+finally:
+    macro_editor.MACROS_DIR = _pm_saved_dir
+    shutil.rmtree(_pm_tmp, ignore_errors=True)
+    app.live = None
+    app._live_show()
+    app.macro = model.Macro(graph_model.blank(u"만들기 시험 끝"))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+
+
+
 section(u"반복 - 횟수와 조건은 한쪽만")
 
 # 새 반복 노드에는 기본값 times 가 들어 있다. 조건을 골랐는데 times 가 남으면

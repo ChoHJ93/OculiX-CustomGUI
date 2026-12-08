@@ -87,6 +87,7 @@
 | `settings.py` / `theme.py` | `layout.json` 개인 설정 (`OCULIX_EDITOR_SETTINGS` 로 다른 파일 지정 가능) / 다크 테마 |
 | `paths.py` | 프로젝트 루트(파일 위치에서 계산)와 Java·OculiX JAR 찾기. **경로 상수는 여기에만 있다.** tkinter 비의존 |
 | `envcheck.py` | 실행 환경 점검 (`run_checks`: Python, Java, JAR, 프로젝트 파일, 화면보호기, 권한)과 점검 창 (`show`). 읽기만 한다 |
+| `livevalues.py` | 실행 중 변수의 지금 값 (`Tracker`). 엔진과 따로 통신하지 않고 **실행 로그의 줄을 읽는다** (줄 앞의 시각 `[시:분:초]` 은 뗀다): 값 넣기 노드의 `이름: 예전 값 -> 새 값`, 호출 출력의 `이름 = 값`, 이어서 실행의 `변수 값을 되살립니다: a=1, b=2`. 선언된 이름만 받는다. 엔진(`_set_var`, 출력 받기, `_restore_vars` 쪽)의 이 로그 문구를 바꾸면 여기와 `guitest` · `datatest` 를 함께 고친다. 화면은 `macro_editor` 의 `_panel_live` (실행 로그 패널 오른쪽, 변수가 없으면 숨는다), `_live_begin` (실행 시작), `_live_feed` (`_drain_log` 가 줄마다 부른다), `_live_check` (다른 매크로를 열면 치운다) |
 | `varpanel.py` | 변수 패널 (`VariablePanel`). 선언을 구역별 줄로 **보여 주고 고르기만** 한다 (`SECTIONS` 에 구역을 더한다). 고치는 일은 `macro_editor` 의 `add_decl` / `remove_decl` / `move_decl` / `rename_decl` / `set_decl_*` 가 한다 — 이름을 바꾸거나 지울 때 호출하는 다른 파일을 찾고(`_decl_callers`), 묻고, 사본을 남기고 고치는(`_apply_to_callers`) 절차가 거기 있다. 고칠 자리를 찾고 바꾸는 규칙은 `graph_model` 의 `rename_uses` / `rename_call_io` / `drop_call_io`. 고른 선언은 `app.decl_selection` (구역, 번호)이고, 있으면 `build_properties` 가 노드 대신 `_build_decl_properties` 를 짓는다. 노드를 고르면 풀린다. 줄을 캔버스로 끌면 `app.drop_value` 가 값 읽기 / 값 넣기 노드를 만든다 (`READABLE` / `WRITABLE` 구역, Ctrl = 읽기, Shift = 넣기). 선이 꽂힌 입력의 속성 칸은 `_wired_notice` 가 [선 빼기] 로 바꾼다 |
 | `history.py` | 실행 취소/다시 실행. 매크로 데이터 전체의 스냅샷 기록 (`History`). tkinter 비의존 |
 | `widgets.py` | 공용 위젯: `Tooltip`/`tip`, `MenuBar`(다크 메뉴 막대), `SearchPalette`+`filter_items`, `dark_titlebar` |
@@ -396,6 +397,8 @@ tkinter 콜백에서 난 예외는 `_on_callback_error` (`root.report_callback_e
 * 일반 노드가 `pins` 로 꺼낸 칸도 값 줄이 된다 (`_value_rows`, 이름은 `schema.field_label`). 켜고 끄는
   것은 편집기의 `set_field_pin(node, 칸, 켬)` — `build_field` 가 `pinnable_type` 이 있는 칸에 [값 핀] 을
   붙인다 (`pin_toggles`). 끌 때 꽂혀 있던 값 선을 함께 뺀다.
+* 값 줄을 우클릭하면 `promote_pin(노드, 핀)` 이 그 값을 변수로 꺼낸다: 선언 추가 (적혀 있던 값이 기본값,
+  하위 매크로에서는 `locals`), 값 읽기 노드 추가, 값 선 연결을 한 번에 한다.
 * `auto_layout` 은 실행 선을 따라 열로 놓고, 값 읽기 노드는 그 값을 받는 노드의 바로 위에 쌓는다
   (어디에도 안 꽂힌 것은 떨어진 노드들과 함께 아래). 값 읽기 노드가 없는 그래프의 결과는 예전과 같다.
 

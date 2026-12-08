@@ -100,6 +100,7 @@ try:
     import imagecache
     import imagepicker
     import keypicker
+    import livevalues
     import model
     import node_canvas
     import notify
@@ -210,6 +211,10 @@ SHORTCUT_HELP = u"""\
   선이 꽂힌 입력              적어 둔 값 대신 선의 값을 쓴다. 속성 패널에 [선 빼기] 가 나온다
   속성 패널의 [값 핀]         그 칸을 노드의 값 핀으로 꺼낸다 (기다릴 시간, 입력할 글자, 로그
                               메시지, 반복 횟수, 제한시간). 변수의 값으로 그 칸을 채울 때 쓴다
+  값 줄 우클릭                [이 값을 변수로 만들기] - 변수를 만들고 값 읽기 노드를 놓아 그
+                              값 줄에 이어 준다. 적혀 있던 값이 변수의 기본값이 된다
+                              (하위 매크로에서는 지역 변수로 만든다)
+  실행 로그 옆의 값 목록      실행하는 동안 변수의 지금 값. 값 넣기 노드가 돌 때마다 바뀐다
   값 읽기 노드                실행되지 않는다. 실행 선을 이을 수 없고 값 핀만 있다
   도구 > 노드 자동 정렬       값 읽기 노드를 그 값을 받는 노드 바로 위에 놓는다
   호출 노드를 꺼 두면         그 출력을 읽는 값 선을 검사(F7)가 경고한다
@@ -406,6 +411,9 @@ class MacroEditorApp(object):
         self.job = None
         self.runlog = None                # 실행 중일 때만 열려 있는 로그 파일
         self.log_queue = queue.Queue()
+        self.live = None                # 실행 중 변수의 지금 값 (livevalues.Tracker)
+        self._live_path = None
+        self._live_last = None
 
         # 속성 패널에서 아직 반영되지 않았을 수 있는 입력칸들.
         # (아직 안 넣었나? 함수, 넣는 함수) 짝을 담는다. flush_property_edits 참조.
@@ -877,8 +885,8 @@ class MacroEditorApp(object):
         self.build_properties()
 
     def _panel_log(self, parent):
-        log_frame = ttk.Frame(parent)
-        log_frame.pack(fill="both", expand=True)
+        log_frame = self.log_frame = ttk.Frame(parent)
+        log_frame.pack(side="left", fill="both", expand=True)
         self.log = tk.Text(log_frame, height=8, wrap="none", state="disabled")
         theme.style_text(self.log)
         lsb = ttk.Scrollbar(log_frame, orient="vertical", command=self.log.yview)
@@ -901,6 +909,7 @@ class MacroEditorApp(object):
             self._insert_log(self.log, text, tag)
         self.log.configure(state="disabled")
         self.log.see("end")
+        self._panel_live(parent)
 
     # ------------------------- 레이아웃이 바뀔 때 유지할 상태 (부모 변경 불가)
 
@@ -2372,6 +2381,7 @@ class MacroEditorApp(object):
         """매크로 형식에 맞춰 가운데 화면을 노드 캔버스 / 트리 중 하나로 바꾼다."""
         # 매크로가 바뀌면 [이어서 실행] 도 그 매크로 기준으로 다시 본다
         self.refresh_resume_button()
+        self._live_check()
         self.forget_call_decls()        # 참조의 기준 폴더가 달라졌을 수 있다
         self._sync_history_owner()
         self._note_recent(self.macro.path)
@@ -4824,6 +4834,84 @@ class MacroEditorApp(object):
                         % (graph_model.DECL_LABELS[key], name))
         return name
 
+    def _pin_literal(self, node, pin, ptype):
+        """그 값 줄에 지금 적혀 있는 값 (타입에 맞춘 것). 없거나 이름 참조면 None."""
+        stype = node.get("type")
+        if stype == "call":
+            source = node.get("args")
+        elif stype == "return":
+            source = node.get("values")
+        else:
+            source = node
+        value = source.get(pin) if isinstance(source, dict) else None
+        if value is None or (isinstance(value, str) and value.startswith("$")):
+            return None
+        try:
+            return graph_model.coerce_param(value, ptype)
+        except graph_model.ParamError:
+            return None
+
+    def promote_pin(self, node_id, pin):
+        """값 줄의 값을 새 변수로 꺼낸다. 만든 이름, 못 만들면 None.
+
+        선언을 만들고 (적혀 있던 값이 기본값이 된다), 값 읽기 노드를 왼쪽에 놓고,
+        값 선으로 잇는다. 하위 매크로는 변수를 선언할 수 없어 지역 변수로 만든다.
+        """
+        canvas = getattr(self, "canvas_view", None)
+        if self.mode != "graph" or canvas is None or self.graph is None:
+            return None
+        self.flush_property_edits()
+        node = self.graph.node(node_id)
+        if node is None:
+            return None
+        ptype = canvas.data_pin_type(node, "in", pin)
+        anchor = canvas.data_anchor(node, "in", pin)
+        if ptype is None or anchor is None:
+            self.status.set(u"변수로 만들 수 없는 값입니다 (타입을 알 수 없습니다)")
+            return None
+        if self.graph.data_source(node_id, pin) is not None:
+            self.status.set(u"이미 값 선이 꽂혀 있습니다. 선을 빼고 다시 하세요")
+            return None
+        data = self.macro.data
+        key = graph_model.LOCALS if self._family_state()[1] \
+            else graph_model.VARIABLES
+        taken = set(graph_model.readable_types(data, self._family_data()).keys())
+        taken.update(graph_model.decl_names(data, graph_model.OUTPUTS))
+        if key == graph_model.VARIABLES:
+            for _path, other in self._family_others():
+                taken.update(graph_model.scope_param_names(other))
+        stem = pin if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", pin or "") \
+            else _DECL_STEMS.get(key, "value")
+        name = stem
+        number = 2
+        while name in taken:
+            name = "%s%d" % (stem, number)
+            number += 1
+        decl = {"name": name, "type": ptype}
+        literal = self._pin_literal(node, pin, ptype)
+        if literal is not None and literal != graph_model.TYPE_ZERO.get(ptype):
+            decl["default"] = literal
+        items = data.get(key)
+        if not isinstance(items, list):
+            items = data[key] = []
+        items.append(decl)
+        canvas._scope = None                 # 새 이름의 타입을 다시 읽게 한다
+        _wx, wy = canvas.to_world(anchor[0], anchor[1])
+        x, _y = canvas._pos(node)
+        reader = canvas.add_value_node(
+            name, x - node_canvas.NODE_W - 60,
+            wy - node_canvas.HEADER_H - node_canvas.PIN_ROW_H / 2.0, read=True)
+        if reader is not None:
+            canvas.connect_data(reader["id"], graph_model.VALUE_PIN, node_id, pin)
+        self._decl_changed()
+        canvas.set_selection([node_id], active=node_id)
+        canvas.redraw()
+        self.on_node_selected(node_id)
+        self.status.set(u"%s '%s' 을(를) 만들어 값 선으로 이었습니다 — 변수 패널에서 "
+                        u"이름과 기본값을 고칠 수 있습니다"
+                        % (graph_model.DECL_LABELS[key], name))
+        return name
+
     def move_decl(self, key, index, delta):
         self.flush_property_edits()
         items = self._decl_items(key, index)
@@ -5967,6 +6055,7 @@ class MacroEditorApp(object):
             # 처음부터 도는 실행이다. 낡은 기록이 남아 있으면 이번 실행이
             # 성공해도 [이어서 실행] 이 켜진 채로 남는다.
             runner.clear_resume()
+        self._live_begin()
         self.job = runner.run_macro(
             self.macro.path,
             lambda text: self.log_queue.put((text, None)),
@@ -6034,6 +6123,83 @@ class MacroEditorApp(object):
             self.status.set(u"실행 중...")
             _beep(660)
 
+    # ------------------------------------------------ 실행 중 변수의 지금 값
+
+    def _panel_live(self, parent):
+        """실행 로그 오른쪽의 값 목록. 변수가 없는 매크로에서는 보이지 않는다."""
+        self.live_frame = ttk.Frame(parent)
+        self.live_title = ttk.Label(self.live_frame, text=u"변수의 지금 값",
+                                    style="Dim.TLabel")
+        self.live_title.pack(side="top", anchor="w", padx=4)
+        self.live_list = ttk.Treeview(self.live_frame, columns=("value",),
+                                      show="tree headings", selectmode="none",
+                                      height=6)
+        self.live_list.heading("#0", text=u"이름")
+        self.live_list.heading("value", text=u"지금 값")
+        self.live_list.column("#0", width=130, stretch=False)
+        self.live_list.column("value", width=150)
+        self.live_list.tag_configure("changed", foreground=theme.ACCENT)
+        self.live_list.tag_configure("fresh", foreground=theme.OK)
+        self.live_list.pack(side="top", fill="both", expand=True)
+        widgets.tip(self.live_list,
+                    u"실행하는 동안 변수에 들어 있는 값입니다. 값 넣기 노드가 "
+                    u"돌거나 호출의 출력을 받을 때마다 바뀝니다. 한 번도 바뀌지 "
+                    u"않은 줄은 선언의 기본값입니다.")
+        self._live_show()
+
+    def _live_begin(self):
+        """실행을 시작할 때: 선언된 변수를 기본값으로 올린다."""
+        tracker = livevalues.Tracker()
+        family = self._family_data()
+        if isinstance(family, dict):
+            tracker.declare(family, graph_model.VARIABLES)
+        tracker.declare(self.macro.data, graph_model.LOCALS)
+        for _path, other in self._family_others():
+            tracker.declare(other, graph_model.LOCALS)
+        self.live = tracker
+        self._live_path = self.macro.path
+        self._live_last = None
+        self._live_show()
+
+    def _live_check(self):
+        """다른 매크로를 열었으면 지난 실행의 값을 치운다 (실행 중에는 그대로)."""
+        if self.live is None or (self.job and self.job.is_running()):
+            return
+        if self.macro.path != self._live_path:
+            self.live = None
+            self._live_show()
+
+    def _live_feed(self, line):
+        if self.live is None:
+            return
+        changed = self.live.feed(line)
+        if changed:
+            self._live_last = changed[-1]
+            self._live_show()
+
+    def _live_show(self):
+        frame = getattr(self, "live_frame", None)
+        if frame is None:
+            return
+        try:
+            rows = self.live.rows() if self.live is not None else []
+            if not rows:
+                frame.pack_forget()
+                return
+            listing = self.live_list
+            listing.delete(*listing.get_children())
+            for name, kind, text, count in rows:
+                tag = "fresh" if name == self._live_last \
+                    else ("changed" if count else "")
+                listing.insert("", "end", iid=name, text=name,
+                               values=(text,), tags=(tag,) if tag else ())
+            if self._live_last and listing.exists(self._live_last):
+                listing.see(self._live_last)
+            if frame.winfo_manager() != "pack":
+                frame.pack(side="right", fill="y", before=self.log_frame)
+        except tk.TclError:
+            pass
+
     def _drain_log(self):
         try:
             while True:
@@ -6052,6 +6218,7 @@ class MacroEditorApp(object):
                         tag = "ok"
                     self.log_line(payload, tag)
                     self._note_pause_line(payload)
+                    self._live_feed(payload)
         except queue.Empty:
             pass
         self.root.after(80, self._drain_log)

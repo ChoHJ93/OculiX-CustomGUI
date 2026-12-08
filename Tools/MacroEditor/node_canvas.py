@@ -1463,6 +1463,15 @@ class NodeCanvas(ttk.Frame):
         wx, wy = self.to_world(event.x, event.y)   # 붙여넣기를 놓을 자리
         if node_id:
             node = self.graph.node(node_id)
+            hit = self.value_row_hit(node_id, wy)
+            if hit and hit[0] == "in":
+                # 값 줄 위에서 눌렀다. 이미 선이 꽂혀 있으면 만들 것이 없다.
+                wired = self.graph.data_source(node_id, hit[1]) is not None
+                menu.add_command(
+                    label=u"이 값을 변수로 만들기",
+                    state="disabled" if wired else "normal",
+                    command=lambda p=hit[1]: self.app.promote_pin(node_id, p))
+                menu.add_separator()
             # 노드를 하나만 골랐을 때만. 여러 개면 어디서 시작할지 모호하다.
             if len(self.selected_nodes) == 1:
                 menu.add_command(label=u"이 노드부터 실행 (Shift+F5)",

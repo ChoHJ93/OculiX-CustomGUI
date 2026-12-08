@@ -703,6 +703,19 @@ check(u"변수의 값이 기다릴 시간 칸으로 들어간다 (예제가 끝�
 check(u"변수를 바꾼 뒤에는 바뀐 값으로 기다린다 (적어 둔 1초는 쓰이지 않는다)",
       u"값 받음: seconds = 0.6" in out, tail(out, 60))
 
+# 편집기의 값 목록은 이 로그를 읽어 변수의 지금 값을 보여 준다
+import livevalues
+_live = livevalues.Tracker()
+_live.declare(_example_data, graph_model.VARIABLES)
+_live_start = dict(_live.values)
+_live_changed = []
+for _line in out.splitlines():
+    _live_changed.extend(_live.feed(_line.rstrip()))
+check(u"값 목록이 실제 실행 로그에서 변수의 바뀐 값을 읽는다",
+      _live_start == {"pause": u"0.3"} and _live_changed == ["pause"]
+      and _live.values == {"pause": u"0.6"},
+      u"%r %r %r" % (_live_start, _live_changed, _live.values))
+
 
 print(u"\n" + u"=" * 60)
 print(u"passed %d / %d" % (len(PASS), len(PASS) + len(FAIL)))
