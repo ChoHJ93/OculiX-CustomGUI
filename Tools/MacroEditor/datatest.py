@@ -642,6 +642,29 @@ check(u"본 흐름의 값은 그대로다",
       code == 0 and u"MAIN_STILL_3" in out, tail(out, 50))
 
 
+# =====================================================================
+section(u"13. 함께 배포하는 예제 '캐릭터 세기'")
+
+# 예제는 받는 사람이 처음 돌려 보는 매크로다. 편집기가 저장한 그대로
+# (requires 포함) 실행기에서 끝까지 도는지 본다. 입력을 보내는 노드는 없다.
+_example = os.path.join(PROJECT, "Examples", "CountCharacters")
+shutil.copytree(_example, os.path.join(MACROS, "CountCharacters"))
+_example_data = json.loads(open(os.path.join(_example, "macro.json"), "rb")
+                           .read().decode("utf-8"))
+check(u"예제에 입력을 보내는 노드가 없다",
+      all(n.get("type") in ("log", "repeat", "call", "if", "setVar")
+          for n in _example_data["nodes"]))
+check(u"예제는 변수를 쓴다고 적혀 있다",
+      graph_model.requires_of(_example_data) == ["variables"]
+      and not graph_model.unknown_requires(_example_data))
+code, out = run(os.path.join(MACROS, "CountCharacters", "macro.json"))
+check(u"하위 매크로가 올린 변수를 부모가 읽는다 (예제가 끝까지 돈다)",
+      code == 0 and u"세 명을 모두 셌습니다" in out
+      and u"아직 세 명이 안 됩니다" not in out, tail(out, 40))
+check(u"세 번 더한 것이 로그에 보인다",
+      u"charNo: 2 -> 3" in out and u"charNo: 3 -> 0" in out, tail(out, 40))
+
+
 print(u"\n" + u"=" * 60)
 print(u"passed %d / %d" % (len(PASS), len(PASS) + len(FAIL)))
 if FAIL:

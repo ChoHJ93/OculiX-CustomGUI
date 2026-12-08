@@ -1,0 +1,28 @@
+{
+  "name": "NextCharacter",
+  "version": 2,
+  "format": "graph",
+  "requires": "variables",
+  "entry": "n1",
+  "nodes": [
+    {
+      "type": "setVar",
+      "label": "한 명 더",
+      "name": "charNo",
+      "op": "add",
+      "value": 1,
+      "id": "n1",
+      "ui": { "x": 60, "y": 60 }
+    },
+    {
+      "type": "log",
+      "label": "알림",
+      "message": "  한 명 셌습니다.",
+      "id": "n2",
+      "ui": { "x": 380, "y": 60 }
+    }
+  ],
+  "links": [
+    { "from": "n1", "pin": "next", "to": "n2" }
+  ]
+}

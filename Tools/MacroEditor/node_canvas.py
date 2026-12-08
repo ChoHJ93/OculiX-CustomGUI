@@ -69,6 +69,7 @@ GROUP_COLORS = {
     u"키보드": ("#7a4614", "#a15f1c"),
     u"흐름":   ("#54307d", "#6f3fa5"),
     u"창":     ("#16605f", "#1f8483"),
+    u"값":     ("#6b2f52", "#8f3f6e"),
 }
 DEFAULT_COLOR = ("#3d3d47", "#4a4a57")
 
@@ -1248,6 +1249,25 @@ class NodeCanvas(ttk.Frame):
         sy = y_root - self.canvas.winfo_rooty()
         wx, wy = self.to_world(sx, sy)
         return self.add_call_node(ref, wx - NODE_W / 2, wy - HEADER_H / 2)
+
+    def drop_value_node(self, name, x_root, y_root):
+        """변수 패널에서 끌어다 놓은 변수를 값 넣기 노드로 만든다."""
+        if self.graph is None:
+            return None
+        sx = x_root - self.canvas.winfo_rootx()
+        sy = y_root - self.canvas.winfo_rooty()
+        wx, wy = self.to_world(sx, sy)
+        return self.add_value_node(name, wx - NODE_W / 2, wy - HEADER_H / 2)
+
+    def add_value_node(self, name, x=None, y=None):
+        """변수 `name` 에 값을 넣는 노드를 만든다. 좌표는 월드 좌표."""
+        node = self.add_node("setVar", x, y)
+        if node is None:
+            return None
+        node["name"] = name
+        self.redraw()
+        self.app.on_node_selected(node["id"])
+        return node
 
     def add_call_node(self, ref, x=None, y=None):
         """매크로 `ref` 를 부르는 호출 노드를 만든다. 좌표는 월드 좌표."""

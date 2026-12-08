@@ -86,6 +86,9 @@ class Macro(object):
         folder = os.path.dirname(target)
         if folder and not os.path.isdir(folder):
             os.makedirs(folder)
+        # 변수·출력을 쓰는 매크로에는 "requires" 를 적는다 (예전 실행기가 모르는
+        # 노드에 닿아서야 멈추지 않게). 안 쓰는 매크로에는 아무것도 붙지 않는다.
+        graph_model.stamp_requires(self.data)
         encoded = _encode(self.data)
         f = open(target, "wb")
         try:

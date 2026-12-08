@@ -326,6 +326,23 @@ STEP_TYPES = OrderedDict([
                      u"칸은 대상 매크로의 선언을 읽어 자동으로 만들어진다"},
         ],
     }),
+
+    # --- 값 ---
+    ("setVar", {
+        "label": u"값 넣기",
+        "group": u"값",
+        "fields": [
+            {"name": "name", "type": "var_name", "label": u"변수",
+             "help": u"값을 넣을 변수나 지역 변수. [변수] 패널에서 선언한 것 "
+                     u"가운데 고른다. 입력과 반복 변수에는 넣을 수 없다"},
+            {"name": "op", "type": "choice", "label": u"방식",
+             "options": [("set", u"넣기 ( = )"), ("add", u"더하기 ( += )")],
+             "default": "set",
+             "help": u"더하기는 숫자 변수에만 쓴다. 지금 값에 더한다 (횟수 세기)"},
+            {"name": "value", "type": "var_value", "label": u"값",
+             "help": u"적어 둔 값. $이름 을 고르면 그 변수·입력의 지금 값을 넣는다"},
+        ],
+    }),
 ])
 
 
@@ -476,6 +493,8 @@ def new_step(stype):
         step["times"] = 1
     if stype == "if":
         step["condition"] = new_condition("imageExists")
+    if stype == "setVar":
+        step.pop("op", None)        # 기본(넣기)이면 적지 않는다
     return step
 
 
@@ -606,6 +625,10 @@ def summarize(step):
                                           shown, len(values))
     elif stype == "call":
         detail = step.get("macro") or u"(매크로 미지정)"
+    elif stype == "setVar":
+        detail = u"%s %s %s" % (step.get("name") or u"(변수 미지정)",
+                                u"+=" if step.get("op") == "add" else u"=",
+                                value_text(step.get("value")))
     elif stype in ("focusWindow", "moveWindow"):
         detail = describe_window(step)
         if stype == "moveWindow" and step.get("point"):
@@ -619,6 +642,19 @@ def summarize(step):
     if detail:
         return u"%s  —  %s" % (base, detail)
     return base
+
+
+def value_text(value):
+    """노드에 적어 둔 값을 한 줄 글자로. {"$param": 이름} 은 $이름."""
+    if isinstance(value, dict) and "$param" in value:
+        return u"$%s" % value.get("$param")
+    if value is True:
+        return u"참"
+    if value is False:
+        return u"거짓"
+    if value is None:
+        return u"(값 없음)"
+    return u"%s" % (value,)
 
 
 def describe_window(step):

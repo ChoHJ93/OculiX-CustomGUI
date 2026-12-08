@@ -2623,6 +2623,269 @@ finally:
     app.macro.dirty = False
 
 
+section(u"변수 패널 - 변수와 지역 변수, 값 넣기 노드")
+
+# 변수는 부모 매크로가 선언하고 가족이 함께 쓴다. 하위 매크로 화면에서는
+# 보기만 한다. 값을 넣는 것은 값 넣기 노드다.
+_vv_tmp = tempfile.mkdtemp(prefix="vars_")
+_vv_macros = os.path.join(_vv_tmp, "Macros")
+_vv_saved_dir = macro_editor.MACROS_DIR
+macro_editor.MACROS_DIR = _vv_macros
+_vv_asked = []
+_vv_errors = []
+_vv_orig_yes = macro_editor.messagebox.askyesno
+_vv_orig_err = macro_editor.messagebox.showerror
+macro_editor.messagebox.askyesno = \
+    lambda title, text=u"", **k: _vv_asked.append((title, text)) or True
+macro_editor.messagebox.showerror = \
+    lambda title, text=u"", **k: _vv_errors.append((title, text))
+
+
+def _vv_save(folder, data):
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "macro.json")
+    with open(path, "wb") as handle:
+        handle.write(_vp_json.dumps(data, ensure_ascii=False,
+                                    indent=2).encode("utf-8"))
+    return path
+
+
+try:
+    check(u"값 넣기 노드가 등록돼 있다",
+          schema.step_label("setVar") == u"값 넣기"
+          and "setVar" in dict(schema.grouped_types()[u"값"]))
+    check(u"값 넣기 요약: 넣기 / 더하기 / 다른 값",
+          schema.summarize({"type": "setVar", "name": "n", "value": 3})
+          .endswith(u"n = 3")
+          and schema.summarize({"type": "setVar", "name": "n", "op": "add",
+                                "value": 1}).endswith(u"n += 1")
+          and schema.summarize({"type": "setVar", "name": "n",
+                                "value": {"$param": "m"}}).endswith(u"n = $m"),
+          schema.summarize({"type": "setVar", "name": "n", "value": 3}))
+
+    app.macro = model.Macro(graph_model.blank(u"변수 시험"))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+    root.update_idletasks()
+    _vv_plain = copy.deepcopy(app.macro.data)
+
+    check(u"패널에 변수·입력·지역 변수 구역이 있다",
+          sorted(app.var_panel.add_buttons)
+          == sorted(["variables", "params", "locals"]))
+    app.var_panel.add_buttons["variables"].invoke()
+    app.add_decl(graph_model.LOCALS)
+    app.add_decl(graph_model.PARAMS)
+    check(u"구역마다 이름이 따로 붙는다",
+          app.macro.data.get("variables") == [{"name": "var1", "type": "string"}]
+          and app.macro.data.get("locals") == [{"name": "local1", "type": "string"}]
+          and app.macro.data.get("params") == [{"name": "input1", "type": "string"}],
+          u"%r" % (dict((k, app.macro.data.get(k))
+                        for k in ("variables", "locals", "params")),))
+    app.set_decl_type("variables", 0, "int")
+    app.rename_decl("variables", 0, "count")
+    del _vv_errors[:]
+    check(u"변수와 입력은 같은 이름을 쓸 수 없다",
+          app.rename_decl("params", 0, "count") is False and len(_vv_errors) == 1,
+          u"%r" % (_vv_errors,))
+    del _vv_errors[:]
+    check(u"지역 변수와 변수도 같은 이름을 쓸 수 없다",
+          app.rename_decl("locals", 0, "count") is False and len(_vv_errors) == 1)
+
+    # 값 숨기기
+    app.select_decl("variables", 0)
+    _vv_w = app.decl_widgets
+    check(u"속성 패널에 값 숨기기가 있다",
+          "secret" in _vv_w and u"값 숨기기" in _all_labels(app.prop_frame))
+    _vv_w["secret"].invoke()
+    check(u"값 숨기기를 켜면 선언에 적힌다",
+          app.macro.data["variables"][0].get("secret") is True)
+    _vv_w["secret"].invoke()
+    check(u"끄면 표시를 남기지 않는다",
+          "secret" not in app.macro.data["variables"][0])
+
+    # 값 넣기 노드
+    _vv_node = app.add_value_node("count")
+    check(u"패널에서 값 넣기 노드를 만든다",
+          _vv_node is not None and _vv_node["type"] == "setVar"
+          and _vv_node["name"] == "count"
+          and app.current_step_obj is _vv_node and app.decl_selection is None,
+          u"%r" % (_vv_node,))
+    _vv_combos = [w for w in _vp_walk(app.prop_frame)
+                  if isinstance(w, ttk_module.Combobox)]
+    _vv_name_combo = [w for w in _vv_combos
+                      if list(w.cget("values")) == ["count", "local1"]]
+    check(u"변수 칸은 값을 넣을 수 있는 것만 보여 준다 (입력은 없다)",
+          len(_vv_name_combo) == 1 and _vv_name_combo[0].get() == "count",
+          u"%r" % ([list(w.cget("values")) for w in _vv_combos],))
+    _vv_value = [w for w in _vv_combos
+                 if u"$count" in list(w.cget("values"))]
+    check(u"값 칸은 이 매크로의 값을 목록으로 보여 준다",
+          len(_vv_value) == 1
+          and list(_vv_value[0].cget("values"))
+          == [u"$input1", u"$local1", u"$count"],
+          u"%r" % ([list(w.cget("values")) for w in _vv_combos],))
+    _vv_value[0].insert(0, "7")
+    app.flush_property_edits()
+    check(u"값은 변수의 타입으로 들어간다",
+          _vv_node.get("value") == 7 and type(_vv_node["value"]) is int,
+          u"%r" % (_vv_node,))
+    _vv_value[0].delete(0, "end")
+    _vv_value[0].insert(0, "abc")
+    app.flush_property_edits()
+    check(u"타입에 안 맞는 값은 받지 않는다", _vv_node.get("value") == 7
+          and u"숫자" in app.status.get(), app.status.get())
+    _vv_value[0].delete(0, "end")
+    _vv_value[0].insert(0, "$input1")
+    app.flush_property_edits()
+    check(u"$이름 을 고르면 그 값을 가리킨다",
+          _vv_node.get("value") == {"$param": "input1"}, u"%r" % (_vv_node,))
+    _vv_value[0].delete(0, "end")
+    _vv_value[0].insert(0, "$nope")
+    app.flush_property_edits()
+    check(u"없는 이름은 받지 않는다",
+          _vv_node.get("value") == {"$param": "input1"})
+    _vv_node["value"] = 7
+    check(u"값 넣기 노드에는 '방식' 기본값을 적지 않는다", "op" not in _vv_node)
+
+    # 이름 바꾸기가 값 넣기 노드와 조건을 따라 고친다
+    _vv_if = app.graph.add_node({"type": "if", "condition": {
+        "type": "paramCompare", "param": "count", "op": ">=", "value": 3}}, 0, 300)
+    app.graph.connect(_vv_node["id"], "next", _vv_if["id"])
+    check(u"변수 이름을 바꾸면 값 넣기 노드와 조건이 따라 바뀐다",
+          app.rename_decl("variables", 0, "total") is True
+          and _vv_node["name"] == "total"
+          and _vv_if["condition"]["param"] == "total")
+    app.on_node_selected(_vv_if["id"])
+    _vv_cond_names = [list(w.cget("values")) for w in _vp_walk(app.prop_frame)
+                      if isinstance(w, ttk_module.Combobox)
+                      and "total" in list(w.cget("values"))]
+    check(u"값 비교 조건이 변수와 지역 변수도 고르게 한다",
+          any(names == ["input1", "local1", "total"] for names in _vv_cond_names),
+          u"%r" % (_vv_cond_names,))
+    _vv_problems, _vv_warnings = app.graph.validate()
+    check(u"변수를 쓰는 매크로가 검사를 통과한다", not _vv_problems,
+          u"%r" % (_vv_problems,))
+
+    # 트리 형식에서는 변수를 쓸 수 없다
+    app.macro = model.Macro({"name": u"트리", "version": 1, "steps": []})
+    app.current_path = None
+    app.apply_mode()
+    check(u"트리 형식에서는 변수를 선언하지 못한다 (이유를 알린다)",
+          app.add_decl(graph_model.VARIABLES) is None
+          and "variables" not in app.macro.data
+          and u"노드 형식" in app.status.get(), app.status.get())
+    check(u"트리 형식에서도 입력은 선언할 수 있다",
+          app.add_decl(graph_model.PARAMS) == "input1")
+
+    # --- 가족: 부모의 변수, 하위 매크로 화면
+    _vv_parent = _vv_save(os.path.join(_vv_macros, "Fam"), dict(
+        graph_model.blank(u"Fam"),
+        variables=[{"name": "charNo", "type": "int", "default": 2}],
+        nodes=[{"id": "n1", "type": "setVar", "name": "charNo", "value": 1,
+                "ui": {"x": 0, "y": 0}}],
+        entry="n1", links=[]))
+    _vv_sub = _vv_save(os.path.join(_vv_macros, "Fam", "Step"), dict(
+        (k, v) for k, v in dict(
+            graph_model.blank(u"Step"),
+            params=[{"name": "slot", "type": "int", "default": 1}],
+            nodes=[{"id": "n1", "type": "setVar", "name": "charNo",
+                    "op": "add", "value": 1, "ui": {"x": 0, "y": 0}},
+                   {"id": "n2", "type": "if", "condition": {
+                       "type": "paramCompare", "param": "charNo",
+                       "op": ">=", "value": 3}, "ui": {"x": 0, "y": 200}}],
+            entry="n1",
+            links=[{"from": "n1", "pin": "next", "to": "n2"}]).items()
+        if k != "settings"))
+
+    app.macro = model.Macro.load(_vv_sub)
+    app.current_path = None
+    app.apply_mode()
+    root.update_idletasks()
+    check(u"하위 매크로 화면: 부모의 변수가 보기 전용으로 보인다",
+          len(app.var_panel.readonly_rows) == 1
+          and app.var_panel.readonly_rows[0].texts == (u"정수", u"charNo", u"2")
+          and "variables" not in app.var_panel.add_buttons
+          and app.var_panel.parent_button is not None,
+          u"%r" % ([r.texts for r in app.var_panel.readonly_rows],))
+    check(u"하위 매크로에서는 변수를 선언하지 못한다 (부모에서 하라고 알린다)",
+          app.add_decl(graph_model.VARIABLES) is None
+          and "variables" not in app.macro.data and u"부모" in app.status.get())
+    _vv_errs, _vv_warns = app.graph.validate(family=app._family_data(),
+                                             resolver=app.load_macro_data)
+    check(u"가족의 변수를 알고 검사한다", not _vv_errs, u"%r" % (_vv_errs,))
+    del _vv_errors[:]
+    app.add_decl(graph_model.LOCALS)
+    check(u"하위 매크로의 지역 변수는 부모의 변수와 같은 이름을 못 쓴다",
+          app.rename_decl("locals", 0, "charNo") is False and len(_vv_errors) == 1)
+    app.remove_decl("locals", 0)
+    app.macro.dirty = False
+
+    app.var_panel.parent_button.invoke()
+    root.update_idletasks()
+    check(u"[부모 열기] 가 부모 매크로를 연다",
+          os.path.normcase(app.macro.path) == os.path.normcase(_vv_parent)
+          and "variables" in app.var_panel.add_buttons
+          and ("variables", 0) in app.var_panel.rows)
+
+    del _vv_errors[:]
+    check(u"부모의 변수는 하위 매크로의 입력과 같은 이름을 못 쓴다",
+          app.rename_decl("variables", 0, "slot") is False
+          and len(_vv_errors) == 1 and u"Step" in _vv_errors[0][1],
+          u"%r" % (_vv_errors,))
+    app.add_decl(graph_model.VARIABLES)
+    check(u"새 변수 이름은 하위 매크로의 이름도 피한다",
+          app.macro.data["variables"][1]["name"] == "var1")
+    app.remove_decl("variables", 1)
+
+    del _vv_asked[:]
+    check(u"변수 이름을 바꾸면 가족의 다른 매크로도 고친다고 묻는다",
+          app.rename_decl("variables", 0, "current") is True
+          and len(_vv_asked) == 1 and u"가족" in _vv_asked[0][1]
+          and u"1개(2군데)" in _vv_asked[0][1], u"%r" % (_vv_asked,))
+    _vv_after = _vp_load(_vv_sub)
+    check(u"하위 매크로의 값 넣기 노드와 조건이 따라 바뀐다",
+          _vv_after["nodes"][0]["name"] == "current"
+          and _vv_after["nodes"][1]["condition"]["param"] == "current",
+          u"%r" % (_vv_after["nodes"],))
+    check(u"부모 안의 값 넣기 노드도 바뀌고 저장된다",
+          _vp_load(_vv_parent)["nodes"][0]["name"] == "current"
+          and not app.macro.dirty)
+    check(u"하위 매크로의 사본이 남는다",
+          len(_vp_glob.glob(os.path.join(_vv_macros, "Fam", "Step",
+                                         u"macro.json.bak-*"))) == 1)
+    check(u"저장하면 변수를 쓴다는 표시(requires)가 붙는다",
+          _vp_load(_vv_parent).get("requires") == "variables")
+
+    del _vv_asked[:]
+    check(u"변수를 지울 때는 가족이 쓰는 곳을 알리고 다른 파일은 그대로 둔다",
+          app.remove_decl("variables", 0) is True and len(_vv_asked) == 1
+          and u"가족" in _vv_asked[0][1]
+          and _vp_load(_vv_sub)["nodes"][0]["name"] == "current",
+          u"%r" % (_vv_asked,))
+
+    # 변수를 쓰지 않는 매크로에는 아무것도 붙지 않는다
+    _vv_plain_path = _vv_save(os.path.join(_vv_macros, "Plain"),
+                              copy.deepcopy(_vv_plain))
+    app.macro.dirty = False
+    app.macro = model.Macro.load(_vv_plain_path)
+    app.current_path = None
+    app.apply_mode()
+    _vv_loaded = copy.deepcopy(app.macro.data)
+    app.macro.save()
+    check(u"변수를 안 쓰는 매크로는 저장해도 새 필드가 붙지 않는다",
+          app.macro.data == _vv_loaded and "requires" not in _vp_load(_vv_plain_path))
+finally:
+    macro_editor.messagebox.askyesno = _vv_orig_yes
+    macro_editor.messagebox.showerror = _vv_orig_err
+    macro_editor.MACROS_DIR = _vv_saved_dir
+    shutil.rmtree(_vv_tmp, ignore_errors=True)
+    app.macro = model.Macro(graph_model.blank(u"변수 시험 끝"))
+    app.current_path = None
+    app.apply_mode()
+    app.macro.dirty = False
+
+
 section(u"반복 - 횟수와 조건은 한쪽만")
 
 # 새 반복 노드에는 기본값 times 가 들어 있다. 조건을 골랐는데 times 가 남으면
@@ -4782,6 +5045,28 @@ try:
           u"%r" % (app.macro.data.get("name"),))
     with open(_ex_src, "rb") as _f:
         check(u"원본 예제는 그대로다", _f.read() == _ex_original)
+
+    # 변수 예제: 하위 매크로까지 함께 복사되고, 그대로 검사를 통과해야 한다
+    check(u"변수 예제가 열린다 (하위 매크로까지 복사된다)",
+          app.open_example("CountCharacters") is True
+          and os.path.isfile(os.path.join(_ex_macros, "CountCharacters",
+                                          "NextCharacter", "macro.json")))
+    _ex_errors, _ex_warnings = app.graph.validate(resolver=app.load_macro_data)
+    check(u"변수 예제가 검사를 통과한다",
+          not _ex_errors and not app.check_call_targets(),
+          u"%r" % (_ex_errors,))
+    check(u"변수 예제의 변수가 패널에 보인다",
+          app.var_panel.rows[("variables", 0)].texts == (u"정수", u"charNo", u"0"))
+    _ex_saved = copy.deepcopy(app.macro.data)
+    app.macro.save()
+    check(u"변수 예제는 저장해도 내용이 달라지지 않는다",
+          app.macro.data == _ex_saved)
+    app.open_macro_path(os.path.join(_ex_macros, "CountCharacters",
+                                     "NextCharacter", "macro.json"))
+    _ex_sub_errors, _w = app.graph.validate(family=app._family_data(),
+                                            resolver=app.load_macro_data)
+    check(u"변수 예제의 하위 매크로도 검사를 통과한다", not _ex_sub_errors,
+          u"%r" % (_ex_sub_errors,))
 
     os.makedirs(os.path.join(_ex_macros, "NotExample"))
     check(u"없는 예제는 열지 않는다", app.open_example("NoSuchExample") is False)

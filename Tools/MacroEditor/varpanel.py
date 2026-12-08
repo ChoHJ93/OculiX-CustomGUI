@@ -17,11 +17,16 @@ import graph_model
 import theme
 
 # 패널에 보이는 구역과 그 순서. 단계가 올라가면 여기에 더한다.
-SECTIONS = (graph_model.PARAMS,)
+SECTIONS = (graph_model.VARIABLES, graph_model.PARAMS, graph_model.LOCALS)
 
 SECTION_HINTS = {
+    graph_model.VARIABLES: u"실행하는 동안 가족이 함께 쓰는 값",
     graph_model.PARAMS: u"이 매크로를 호출할 때 받는 값",
+    graph_model.LOCALS: u"이 매크로가 한 번 도는 동안만",
 }
+
+# 값을 넣을 수 있는 구역. 이 구역의 줄은 캔버스로 끌어 값 넣기 노드를 만든다.
+WRITABLE = (graph_model.VARIABLES, graph_model.LOCALS)
 
 
 def value_text(value):
@@ -40,6 +45,8 @@ class VariablePanel(object):
     def __init__(self, app, parent):
         self.app = app
         self.rows = {}              # (구역, 번호) -> 줄 위젯
+        self.readonly_rows = []     # 부모의 변수 (하위 매크로를 열었을 때)
+        self.parent_button = None
         self.add_buttons = {}       # 구역 -> [+] 버튼
         self.frame = ttk.Frame(parent)
         self.frame.pack(fill="both", expand=True)
@@ -94,26 +101,44 @@ class VariablePanel(object):
         self.add_buttons = {}
         data = self.app.macro.data
         picked = self.app.decl_selection
+        self.readonly_rows = []
+        self.parent_button = None
         for key in SECTIONS:
+            # 하위 매크로를 열었을 때의 "변수" 는 부모 파일의 것이다. 여기서
+            # 고치면 열린 매크로 밖의 파일이 바뀌어 실행 취소가 닿지 않는다.
+            # 그래서 보여 주기만 하고, 고치려면 부모를 열게 한다.
+            borrowed = key == graph_model.VARIABLES and \
+                self.app._family_state()[1]
             head = tk.Frame(self.body, bg=theme.BG)
             head.pack(fill="x", pady=(6, 1))
             tk.Label(head, text=graph_model.DECL_LABELS[key], bg=theme.BG,
                      fg=theme.FG, font=theme.FONT_BOLD).pack(side="left")
-            tk.Label(head, text=SECTION_HINTS.get(key, u""), bg=theme.BG,
-                     fg=theme.FG_FAINT, font=theme.FONT).pack(side="left",
-                                                              padx=(6, 0))
-            button = ttk.Button(head, text=u"+ 추가", width=7,
-                                command=lambda k=key: self.app.add_decl(k))
+            if borrowed:
+                button = ttk.Button(head, text=u"부모 열기", width=9,
+                                    command=self.app.open_parent_macro)
+                self.parent_button = button
+                hint = u"부모 매크로의 것 (여기서는 보기만)"
+                source = self.app._family_data() or {}
+            else:
+                button = ttk.Button(head, text=u"+ 추가", width=7,
+                                    command=lambda k=key: self.app.add_decl(k))
+                self.add_buttons[key] = button
+                hint = SECTION_HINTS.get(key, u"")
+                source = data
             button.pack(side="right")
-            self.add_buttons[key] = button
+            tk.Label(head, text=hint, bg=theme.BG, fg=theme.FG_FAINT,
+                     font=theme.FONT).pack(side="left", padx=(6, 0))
 
-            items = data.get(key)
+            items = source.get(key)
             items = items if isinstance(items, list) else []
             shown = 0
             for index, decl in enumerate(items):
                 if not isinstance(decl, dict):
                     continue
-                self._row(key, index, decl, picked == (key, index))
+                if borrowed:
+                    self.readonly_rows.append(self._row(key, None, decl, False))
+                else:
+                    self._row(key, index, decl, picked == (key, index))
                 shown += 1
             if not shown:
                 tk.Label(self.body, text=u"    (없음)", bg=theme.BG,
@@ -165,15 +190,39 @@ class VariablePanel(object):
         row.texts = (type_label.cget("text"), name_label.cget("text"), default)
         row.swatch = swatch
         row.labels = (type_label, name_label, value_label)
+        name = decl.get("name")
+        draggable = key in WRITABLE and bool(name)
         for widget in (row, swatch, type_label, name_label, value_label):
-            widget.bind("<Button-1>",
-                        lambda _e, k=key, i=index: self.app.select_decl(k, i))
-            widget.bind("<Double-Button-1>",
-                        lambda _e, k=key, i=index: self.app.focus_decl_name(k, i))
+            if index is None:
+                widget.bind("<Button-1>",
+                            lambda _e, n=name, d=draggable: self._press_borrowed(n, d))
+            else:
+                widget.bind("<Button-1>",
+                            lambda _e, k=key, i=index, n=name, d=draggable:
+                            self._press(k, i, n, d))
+                widget.bind("<Double-Button-1>",
+                            lambda _e, k=key, i=index: self.app.focus_decl_name(k, i))
             widget.bind("<Button-3>",
-                        lambda e, k=key, i=index: self._menu(e, k, i))
+                        lambda e, k=key, i=index, n=name, d=draggable:
+                        self._menu(e, k, i, n, d))
+            if draggable:
+                widget.bind("<B1-Motion>", self.app._on_library_drag)
+                widget.bind("<ButtonRelease-1>", self.app._on_library_drop)
             widget.bind("<MouseWheel>", self._on_wheel)
-        self.rows[(key, index)] = row
+        if index is not None:
+            self.rows[(key, index)] = row
+        return row
+
+    def _press(self, key, index, name, draggable):
+        self.app.select_decl(key, index)
+        if draggable:
+            self.app.begin_value_drag(name)
+
+    def _press_borrowed(self, name, draggable):
+        self.app.status.set(u"부모 매크로의 변수입니다. 고치려면 [부모 열기] 를 "
+                            u"누르세요. 캔버스로 끌면 값 넣기 노드가 생깁니다.")
+        if draggable:
+            self.app.begin_value_drag(name)
 
     # ------------------------------------------------------------ 동작
 
@@ -187,10 +236,23 @@ class VariablePanel(object):
         if picked:
             self.app.remove_decl(picked[0], picked[1])
 
-    def _menu(self, event, key, index):
-        self.app.select_decl(key, index)
+    def _menu(self, event, key, index, name=None, draggable=False):
         menu = tk.Menu(self.frame, tearoff=0)
         theme.style_menu(menu)
+        if draggable:
+            menu.add_command(label=u"값 넣기 노드 추가",
+                             command=lambda: self.app.add_value_node(name))
+        if index is None:
+            menu.add_command(label=u"부모 매크로 열기",
+                             command=self.app.open_parent_macro)
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+            return
+        self.app.select_decl(key, index)
+        if draggable:
+            menu.add_separator()
         menu.add_command(label=u"위로",
                          command=lambda: self.app.move_decl(key, index, -1))
         menu.add_command(label=u"아래로",

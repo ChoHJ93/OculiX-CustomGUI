@@ -131,7 +131,8 @@ LINKABLE_PREFIXES = (u"경고: ", u"정의 오류: ", u"이미지 없음: ", u"�
 RECENT_LIMIT = 10
 
 # 새 선언에 붙이는 이름의 앞부분 (뒤에 번호가 붙는다)
-_DECL_STEMS = {graph_model.PARAMS: "input"}
+_DECL_STEMS = {graph_model.PARAMS: "input", graph_model.VARIABLES: "var",
+               graph_model.LOCALS: "local"}
 
 # 호출 대상의 선언을 이 시간 동안은 파일을 보지 않고 그대로 쓴다 (call_decls)
 DECL_CACHE_SECONDS = 1.0
@@ -184,11 +185,16 @@ SHORTCUT_HELP = u"""\
   보기 > 레이아웃 초기화       패널 배치를 처음 상태로
 
 변수 패널
-  [+ 추가]                    입력(이 매크로를 호출할 때 받는 값) 선언
+  [+ 추가]                    변수 / 입력 / 지역 변수 선언
+  변수                         실행하는 동안 부모와 하위 매크로가 함께 읽고 쓰는 값
+  입력                         이 매크로를 호출할 때 받는 값 (값을 넣을 수 없다)
+  지역 변수                    이 매크로가 한 번 도는 동안만 쓰는 값
+  변수 줄을 캔버스로 끌기      그 변수에 값을 넣는 노드 만들기 (우클릭 메뉴에도 있다)
+  하위 매크로를 열었을 때      변수는 보기만. [부모 열기] 로 부모에서 고친다
   줄 클릭                      속성 패널에서 이름 / 타입 / 기본값 / 설명 고치기
   줄 우클릭                    위로 / 아래로 / 삭제
   이름을 바꾸면                이 매크로 안에서 쓰는 자리와 호출하는 매크로도 함께 고친다
-  편집 > 입력 추가             패널이 숨겨져 있어도 보이게 하고 하나 추가
+  편집 > 변수 추가 / 입력 추가  패널이 숨겨져 있어도 보이게 하고 하나 추가
 
 검사 결과의 노드 id (예: n12) 를 로그에서 누르면 그 노드로 이동합니다.
 """
@@ -446,6 +452,7 @@ class MacroEditorApp(object):
         self._drag_ref = None
         self._drag_active = False
         self._drag_ghost = None
+        self._drag_kind = "call"        # "call" 매크로 -> 호출 노드, "value" 변수 -> 값 넣기
 
         self.config = settings.load()
         # 실행이 끝났을 때 Windows 알림을 띄울지. 메뉴의 체크 항목과 묶인다.
@@ -519,6 +526,8 @@ class MacroEditorApp(object):
                            command=self.open_node_palette)
         m_edit.add_command(label=u"노드 찾기...", accelerator="Ctrl+F",
                            command=self.open_node_finder)
+        m_edit.add_command(label=u"변수 추가",
+                           command=lambda: self.add_decl(graph_model.VARIABLES))
         m_edit.add_command(label=u"입력 추가",
                            command=lambda: self.add_decl(graph_model.PARAMS))
         m_edit.add_separator()
@@ -1351,6 +1360,7 @@ class MacroEditorApp(object):
         self.library_list.selection_clear(0, "end")
         self.library_list.selection_set(index)
         self._drag_ref = self._library_refs[index][0]
+        self._drag_kind = "call"
         self._drag_active = False
 
     def _on_library_drag(self, event):
@@ -1370,8 +1380,10 @@ class MacroEditorApp(object):
     def _on_library_drop(self, event):
         ref = self._drag_ref
         active = self._drag_active
+        kind = self._drag_kind
         self._drag_ref = None
         self._drag_active = False
+        self._drag_kind = "call"
         if self._drag_ghost is not None:
             self._drag_ghost.destroy()
             self._drag_ghost = None
@@ -1391,7 +1403,14 @@ class MacroEditorApp(object):
         if not on_canvas:
             return
         if self.mode != "graph":
-            self.status.set(u"노드 모드에서만 호출 노드를 놓을 수 있습니다")
+            self.status.set(u"노드 모드에서만 노드를 놓을 수 있습니다")
+            return
+        if kind == "value":
+            node = self.canvas_view.drop_value_node(ref, event.x_root,
+                                                    event.y_root)
+            if node is not None:
+                self.status.set(u"값 넣기 노드 추가: %s — 속성 패널에서 넣을 값을 "
+                                u"적으세요" % ref)
             return
         if self._is_self_reference(ref) and not messagebox.askyesno(
                 u"자기 자신 호출",
@@ -1846,6 +1865,7 @@ class MacroEditorApp(object):
         self.submacro_list.selection_clear(0, "end")
         self.submacro_list.selection_set(index)
         self._drag_ref = self._submacro_refs[index][0]
+        self._drag_kind = "call"
         self._drag_active = False
 
     def _on_submacro_right_click(self, event):
@@ -3024,7 +3044,8 @@ class MacroEditorApp(object):
             # 이 매크로가 선언한 매개변수만 고를 수 있다. 직접 타이핑하게 두면
             # 이름을 바꿨을 때 조건이 조용히 어긋난다.
             # 선언된 매개변수 + forEach 반복이 만드는 변수
-            names = graph_model.scope_param_names(self.macro.data)
+            names = graph_model.scope_param_names(self.macro.data,
+                                                  self._family_data())
             combo = ttk.Combobox(row, values=names, state="readonly", width=22)
             current = target.get(name)
             if current in names:
@@ -3040,8 +3061,74 @@ class MacroEditorApp(object):
                 changed()
             combo.bind("<<ComboboxSelected>>", on_param)
             if not names:
-                ttk.Label(row, text=u"(선언된 입력 없음)",
+                ttk.Label(row, text=u"(선언된 값 없음)",
                           style="Dim.TLabel").pack(side="left", padx=(6, 0))
+
+        elif ftype == "var_name":
+            # 값을 넣을 수 있는 것만: 가족의 변수와 이 매크로의 지역 변수
+            family = self._family_data()
+            names = sorted(graph_model.writable_types(self.macro.data,
+                                                      family).keys())
+            combo = ttk.Combobox(row, values=names, state="readonly", width=22)
+            current = target.get(name)
+            if current in names:
+                combo.current(names.index(current))
+            elif current:
+                combo.configure(state="normal")     # 사라진 이름도 보여 준다
+                combo.set(current)
+            combo.pack(side="left", fill="x", expand=True)
+
+            def on_var(_e=None):
+                target[name] = combo.get()
+                changed()
+            combo.bind("<<ComboboxSelected>>", on_var)
+            if not names:
+                ttk.Label(row, text=u"(변수 패널에서 먼저 선언)",
+                          style="Dim.TLabel").pack(side="left", padx=(6, 0))
+
+        elif ftype == "var_value":
+            family = self._family_data()
+            refs = [u"$%s" % n for n in
+                    graph_model.scope_param_names(self.macro.data, family)]
+            var = tk.StringVar(value=self._value_to_text(target[name])
+                               if name in target else u"")
+            combo = ttk.Combobox(row, textvariable=var, values=refs, width=22)
+            combo.pack(side="left", fill="x", expand=True)
+
+            def commit_value(_e=None):
+                text = var.get().strip()
+                if text == u"":
+                    if name in target:
+                        del target[name]
+                        changed()
+                    return
+                if text.startswith(u"$"):
+                    if text not in refs:
+                        self.status.set(
+                            u"'%s' 는 이 매크로에 없는 이름입니다 (쓸 수 있는 것: %s)"
+                            % (text[1:], u", ".join(refs) or u"없음"))
+                        return
+                    value = graph_model.param_ref(text[1:].strip())
+                else:
+                    vtype = graph_model.writable_types(
+                        self.macro.data, family).get(target.get("name"))
+                    if vtype is None:
+                        value = text        # 변수를 아직 안 골랐다 - 글자 그대로
+                    else:
+                        try:
+                            value = graph_model.coerce_param(text, vtype, u"값")
+                        except graph_model.ParamError as exc:
+                            self.status.set(u"%s" % exc)
+                            return
+                if name in target and target[name] == value \
+                        and type(target[name]) is type(value):
+                    return
+                target[name] = value
+                changed()
+            watched = self._watch_field(combo, var.get, commit_value)
+            combo.bind("<FocusOut>", watched)
+            combo.bind("<Return>", watched)
+            combo.bind("<<ComboboxSelected>>", watched)
 
         elif ftype == "foreach":
             self._build_foreach(parent, row, target, changed)
@@ -3312,6 +3399,9 @@ class MacroEditorApp(object):
 
         declared = graph_model.declared_params(data)
         args = node.setdefault("args", {})
+        scope_names = graph_model.scope_param_names(self.macro.data,
+                                                    self._family_data())
+        scope_refs = [u"$%s" % n for n in scope_names]
         if not declared:
             ttk.Label(box, text=u"이 매크로는 입력을 선언하지 않았습니다",
                       style="Dim.TLabel").pack(anchor="w")
@@ -3324,13 +3414,12 @@ class MacroEditorApp(object):
                 ptype, ptype))
             if "default" in param:
                 label += u" 기본 %s" % (param["default"],)
-            if graph_model.loop_params(self.macro.data):
-                label += u"  ($이름 으로 반복 변수)"
             line = ttk.Frame(box)
             line.pack(fill="x", pady=2)
             ttk.Label(line, text=label, width=26).pack(side="left")
             var = tk.StringVar(value=self._value_to_text(args.get(pname)))
-            entry = ttk.Entry(line, textvariable=var)
+            # 칸에 값을 적거나, 목록에서 이 매크로의 값($이름)을 고른다
+            entry = ttk.Combobox(line, textvariable=var, values=scope_refs)
             entry.pack(side="left", fill="x", expand=True)
             self.call_arg_widgets[pname] = entry
 
@@ -3344,7 +3433,7 @@ class MacroEditorApp(object):
                     # 반복 변수를 그대로 넘긴다. 값이 아니라 이름이므로
                     # 여기서 타입 변환을 하지 않는다 - 실행 시점에 맞춘다.
                     ref = text[1:].strip()
-                    known = graph_model.scope_param_names(self.macro.data)
+                    known = scope_names
                     if ref not in known:
                         self.status.set(
                             u"'%s' 는 이 매크로에 없는 이름입니다 (쓸 수 있는 것: %s)"
@@ -3362,6 +3451,7 @@ class MacroEditorApp(object):
             watched = self._watch_field(entry, lambda v=var: v.get(), commit)
             entry.bind("<FocusOut>", watched)
             entry.bind("<Return>", watched)
+            entry.bind("<<ComboboxSelected>>", watched)
 
         known = set(p.get("name") for p in declared)
         stale = [k for k in sorted(args.keys()) if k not in known]
@@ -4318,6 +4408,57 @@ class MacroEditorApp(object):
         except Exception:
             return None
 
+    def _family_others(self):
+        """가족 가운데 지금 열린 것 말고 다른 매크로들 [(경로, 데이터)]."""
+        root, _sub = self._family_state()
+        if not root:
+            return []
+        mine = os.path.normcase(os.path.abspath(self.macro.path))
+        found = []
+        candidates = [os.path.join(root, "macro.json")]
+        try:
+            for entry in sorted(os.listdir(root)):
+                candidates.append(os.path.join(root, entry, "macro.json"))
+        except OSError:
+            pass
+        for path in candidates:
+            if os.path.normcase(os.path.abspath(path)) == mine \
+                    or not os.path.isfile(path):
+                continue
+            try:
+                handle = open(path, "rb")
+                try:
+                    found.append((path, json.loads(handle.read().decode("utf-8"))))
+                finally:
+                    handle.close()
+            except Exception:
+                continue
+        return found
+
+    def _name_clash(self, key, index, new):
+        """그 선언을 `new` 로 부르면 생기는 문제 (없으면 None)."""
+        label = graph_model.DECL_LABELS[key]
+        trial = copy.deepcopy(self.macro.data)
+        trial[key][index]["name"] = new
+        if graph_model.decl_names(trial, key).count(new) > 1:
+            return u"같은 이름의 %s 이(가) 이미 있습니다: %s" % (label, new)
+        if new in graph_model.loop_params(trial):
+            return u"'%s' 는 반복 노드가 만드는 값의 이름입니다. 다른 이름을 쓰세요." % new
+        quoted = u"'%s'" % new
+        clashes = [line for line in graph_model.validate_names(
+            trial, self._family_data()) if quoted in line]
+        if clashes:
+            return u"\n".join(clashes)
+        if key == graph_model.VARIABLES:
+            # 변수는 하위 매크로에서도 보인다. 거기의 입력·지역 변수·반복 변수와
+            # 겹치면 하위 매크로가 호출되는 순간에야 실패하므로 여기서 막는다.
+            for path, other in self._family_others():
+                if new in graph_model.scope_param_names(other):
+                    return (u"하위 매크로 '%s' 가 이미 '%s' 라는 이름을 씁니다 "
+                            u"(입력·지역 변수·반복 변수). 다른 이름을 쓰세요."
+                            % (os.path.basename(os.path.dirname(path)), new))
+        return None
+
     def _decl_changed(self):
         self.mark_dirty()
         canvas = getattr(self, "canvas_view", None)
@@ -4337,8 +4478,21 @@ class MacroEditorApp(object):
         self.show_panel("variables")
         self.flush_property_edits()
         data = self.macro.data
+        label = graph_model.DECL_LABELS[key]
+        if key != graph_model.PARAMS and self.mode != "graph":
+            self.status.set(u"%s 은(는) 노드 형식 매크로에서만 씁니다. "
+                            u"[도구 > 그래프로 변환] 을 먼저 하세요" % label)
+            return None
+        if key == graph_model.VARIABLES and self._family_state()[1]:
+            self.status.set(u"변수는 부모 매크로에서 선언합니다. 변수 패널의 "
+                            u"[부모 열기] 를 누르세요")
+            return None
         taken = set(graph_model.readable_types(data, self._family_data()).keys())
         taken.update(graph_model.decl_names(data, key))
+        if key == graph_model.VARIABLES:
+            # 변수는 가족 전체가 본다. 하위 매크로의 이름과도 겹치면 안 된다.
+            for _path, other in self._family_others():
+                taken.update(graph_model.scope_param_names(other))
         stem = _DECL_STEMS.get(key, "value")
         number = 1
         while "%s%d" % (stem, number) in taken:
@@ -4374,9 +4528,20 @@ class MacroEditorApp(object):
         return graph_model.rename_uses(trial, name, name + u"\u0001")
 
     def _decl_callers(self, key, name):
-        """이 매크로를 부르면서 그 입력/출력을 건드리는 다른 파일 [(경로, 자리 수)]."""
-        if not name or not self.macro.path:
+        """그 선언의 이름이 바뀌면 함께 고쳐야 하는 다른 파일 [(경로, 자리 수)].
+
+        입력·출력은 이 매크로를 호출하는 쪽, 변수는 가족의 다른 매크로,
+        지역 변수는 없다 (그 파일 안에서만 보인다).
+        """
+        if not name or not self.macro.path or key == graph_model.LOCALS:
             return []
+        if key == graph_model.VARIABLES:
+            found = []
+            for path, other in self._family_others():
+                count = graph_model.rename_uses(other, name, name + u"\u0001")
+                if count:
+                    found.append((path, count))
+            return found
         target = os.path.normcase(os.path.abspath(self.macro.path))
         files = {}
         roots = [MACROS_DIR]
@@ -4415,12 +4580,14 @@ class MacroEditorApp(object):
         return is_target
 
     @staticmethod
-    def _caller_notice(callers, what):
-        return (u"\n\n이 매크로를 호출하는 다른 매크로 %d개(%d군데)도 함께 고칩니다 — %s."
+    def _caller_notice(callers, what, key=graph_model.PARAMS):
+        who = u"이 변수를 쓰는 가족의 다른 매크로" \
+            if key == graph_model.VARIABLES else u"이 매크로를 호출하는 다른 매크로"
+        return (u"\n\n%s %d개(%d군데)도 함께 고칩니다 — %s."
                 u"\n\n· 고치기 전 사본을 그 파일 옆에 '.bak-이름변경-날짜' 로 남깁니다."
                 u"\n· 지금 열린 매크로도 바로 저장합니다."
                 u"\n· 다른 파일의 변경은 실행 취소(Ctrl+Z)로 되돌려지지 않습니다."
-                % (len(callers), sum(n for _p, n in callers), what))
+                % (who, len(callers), sum(n for _p, n in callers), what))
 
     def _apply_to_callers(self, callers, key, old, new):
         """호출하는 파일들을 고친다. `new` 가 None 이면 그 자리를 치운다."""
@@ -4436,7 +4603,9 @@ class MacroEditorApp(object):
                     handle.close()
                 data = json.loads(raw.decode("utf-8"))
                 is_target = self._calls_me(os.path.dirname(path), target)
-                if new is None:
+                if key == graph_model.VARIABLES:
+                    count = graph_model.rename_uses(data, old, new)
+                elif new is None:
                     count = graph_model.drop_call_io(data, is_target, key, old)
                 else:
                     count = graph_model.rename_call_io(data, is_target, key,
@@ -4457,10 +4626,10 @@ class MacroEditorApp(object):
                 files += 1
                 places += count
             except Exception as exc:
-                self.log_line(u"호출하는 매크로를 고치지 못했습니다 (%s): %s"
+                self.log_line(u"다른 매크로를 고치지 못했습니다 (%s): %s"
                               % (path, exc), "err")
         self.save_macro()
-        self.log_line(u"호출하는 매크로 %d개, %d군데를 고쳤습니다 "
+        self.log_line(u"다른 매크로 %d개, %d군데를 고쳤습니다 "
                       u"(고치기 전 사본: *.bak-이름변경-%s)"
                       % (files, places, stamp), "ok")
         return places
@@ -4481,7 +4650,13 @@ class MacroEditorApp(object):
                 message += (u"\n\n이 매크로 안의 %d군데가 이 값을 씁니다. 그 자리는 "
                             u"그대로 남고, 매크로 검사(F7)가 어디인지 알려 줍니다."
                             % inside)
-            if callers:
+            if callers and key == graph_model.VARIABLES:
+                message += (u"\n\n가족의 다른 매크로 %d개(%d군데)도 이 변수를 "
+                            u"씁니다. 그 자리도 그대로 남고, 그 매크로를 검사하면 "
+                            u"알려 줍니다."
+                            % (len(callers), sum(n for _p, n in callers)))
+                callers = []            # 지울 때는 다른 파일을 고치지 않는다
+            elif callers:
                 message += self._caller_notice(callers, u"넘기던 값을 지웁니다")
             self._decl_busy = True
             try:
@@ -4522,18 +4697,7 @@ class MacroEditorApp(object):
         elif re.search(r"\s", new) or new.startswith(u"$"):
             problem = u"이름에는 빈칸을 쓸 수 없고 $ 로 시작할 수 없습니다."
         else:
-            trial = copy.deepcopy(self.macro.data)
-            trial[key][index]["name"] = new
-            if graph_model.decl_names(trial, key).count(new) > 1:
-                problem = u"같은 이름의 %s 이(가) 이미 있습니다: %s" % (label, new)
-            elif new in graph_model.loop_params(trial):
-                problem = u"'%s' 는 반복 노드가 만드는 값의 이름입니다. " \
-                          u"다른 이름을 쓰세요." % new
-            else:
-                clashes = [line for line in graph_model.validate_names(
-                    trial, self._family_data()) if (u"'%s'" % new) in line]
-                if clashes:
-                    problem = u"\n".join(clashes)
+            problem = self._name_clash(key, index, new)
 
         shared = bool(old) and \
             graph_model.decl_names(self.macro.data, key).count(old) > 1
@@ -4546,7 +4710,10 @@ class MacroEditorApp(object):
             if callers and not messagebox.askyesno(
                     u"%s 이름 변경" % label,
                     u"%s '%s' 을(를) '%s' (으)로 바꿉니다." % (label, old, new)
-                    + self._caller_notice(callers, u"넘기는 값의 이름을 바꿉니다"),
+                    + self._caller_notice(
+                        callers, u"쓰는 자리의 이름을 바꿉니다"
+                        if key == graph_model.VARIABLES
+                        else u"넘기는 값의 이름을 바꿉니다", key),
                     parent=self.root):
                 return False
         finally:
@@ -4626,6 +4793,37 @@ class MacroEditorApp(object):
         self._decl_changed()
         return True
 
+    def set_decl_secret(self, key, index, hidden):
+        items = self._decl_items(key, index)
+        if items is None:
+            return False
+        decl = items[index]
+        if bool(decl.get("secret")) == bool(hidden):
+            return True
+        if hidden:
+            decl["secret"] = True
+        else:
+            decl.pop("secret", None)
+        self._decl_changed()
+        return True
+
+    def add_value_node(self, name):
+        """그 변수에 값을 넣는 노드를 캔버스에 더한다 (패널의 우클릭 메뉴)."""
+        canvas = self._graph_canvas()
+        if canvas is None or not name:
+            return None
+        node = canvas.add_value_node(name)
+        if node is not None:
+            self.status.set(u"값 넣기 노드 추가: %s — 속성 패널에서 넣을 값을 "
+                            u"적으세요" % name)
+        return node
+
+    def begin_value_drag(self, name):
+        """변수 패널의 줄을 누른 순간. 끌어서 캔버스에 놓으면 값 넣기 노드가 된다."""
+        self._drag_ref = name
+        self._drag_kind = "value"
+        self._drag_active = False
+
     def _build_decl_properties(self, key, index, decl):
         """속성 패널에 선언 하나를 고치는 칸을 짓는다 (UE 의 Details)."""
         label = graph_model.DECL_LABELS[key]
@@ -4684,8 +4882,12 @@ class MacroEditorApp(object):
         default_entry, default_var = typed(
             3, default_text,
             lambda text: self.set_decl_default(key, index, text))
-        hint(4, u"비워 두면 호출할 때 반드시 값을 넘겨야 합니다. "
-                u"참/거짓은 true 또는 false 로 적습니다.")
+        if key == graph_model.PARAMS:
+            hint(4, u"비워 두면 호출할 때 반드시 값을 넘겨야 합니다. "
+                    u"참/거짓은 true 또는 false 로 적습니다.")
+        else:
+            hint(4, u"실행을 시작할 때의 값입니다. 비워 두면 빈 값(0, 빈 글자, "
+                    u"거짓)에서 시작합니다. 참/거짓은 true 또는 false 로 적습니다.")
 
         def retype(_event=None):
             self.set_decl_type(key, index, type_keys[combo.current()])
@@ -4698,9 +4900,19 @@ class MacroEditorApp(object):
             lambda text: self.set_decl_note(key, index, text))
         hint(6, u"이 값이 무엇인지 적어 두는 메모입니다. 실행에는 쓰이지 않습니다.")
 
+        caption(7, u"값 숨기기")
+        secret_var = tk.BooleanVar(value=bool(decl.get("secret")))
+        secret = ttk.Checkbutton(
+            body, variable=secret_var, text=u"로그에 값을 찍지 않는다",
+            command=lambda: self.set_decl_secret(key, index, secret_var.get()))
+        secret.grid(row=7, column=1, sticky="w", pady=3)
+        hint(8, u"비밀번호처럼 남기면 안 되는 값에 켭니다. 로그에는 (숨김) 으로 "
+                u"찍히고 이어서 실행 기록에도 남지 않습니다.")
+
         self.decl_widgets = {"name": name_entry, "type": combo,
                              "default": default_entry, "note": note_entry,
-                             "retype": retype}
+                             "retype": retype, "secret": secret,
+                             "secret_var": secret_var}
 
     def edit_settings(self):
         dialog = tk.Toplevel(self.root)
@@ -5166,7 +5378,9 @@ class MacroEditorApp(object):
         self.flush_property_edits()
         warnings = []
         if self.mode == "graph" and self.graph is not None:
-            problems, warnings = self.graph.validate()
+            family = self._family_data() if self._family_state()[1] else None
+            problems, warnings = self.graph.validate(
+                family=family, resolver=self.load_macro_data)
         else:
             problems = self.macro.validate(warnings)
         missing = self.macro.missing_images()
