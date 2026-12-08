@@ -1822,13 +1822,29 @@ class GraphEngine(Engine):
                 u"실행 시간이 상한 %.0f초를 넘었습니다 (노드 %s)."
                 % (root.max_seconds, node_id))
 
-    def _on_failure(self, node_id, node):
+    def _fail_step(self, node_id, node, origin):
+        """실패한 노드의 다음 걸음. (다음 노드 id, 잇달은 실패의 첫 노드) 를 준다.
+
+        두 번째 값은 실패 핀으로 넘어갔을 때만 채워진다. 넘어간 노드가 또
+        실패해 매크로가 멈추면, 이어서 실행은 그 노드가 아니라 **처음 실패한
+        노드**부터 한다. 'A 가 안 되면 B' 로 이은 자리에서 둘 다 안 됐다면
+        사람이 화면을 고친 뒤에는 A 부터 다시 봐야 하기 때문이다 - B 부터
+        하면 A 는 영영 다시 해 보지 않는다.
+        """
+        target = self._on_failure(node_id, node, origin)
+        via_pin = bool(self.graph.target(node_id, graph_model.FAIL_PIN))
+        return target, ((origin or node_id) if via_pin else None)
+
+    def _on_failure(self, node_id, node, origin=None):
         """실패했을 때 다음에 갈 노드 id. None 이면 매크로를 중단한다.
 
         우선순위
           1. '실패' 핀에 연결된 노드가 있으면 그쪽 (복구 경로)
           2. onFail 이 continue 면 평소 진행 핀으로
           3. 그 외에는 중단
+
+        `origin` 은 이 노드가 앞 노드의 실패 핀으로 곧바로 넘어온 것일 때 그
+        잇달은 실패의 첫 노드다. 중단할 때 이어서 실행할 자리로 그쪽을 남긴다.
         """
         target = self.graph.target(node_id, graph_model.FAIL_PIN)
         if target:
@@ -1845,7 +1861,12 @@ class GraphEngine(Engine):
             self.log(u"    실패했지만 계속 진행 - 이어진 노드가 없어 여기서 끝")
             return END_OF_CHAIN
         self.log(u"    실패 - 매크로 중단")
-        self._note_failure(node_id)
+        if origin and origin != node_id and self.root.failed_at is None:
+            first = self.graph.node(origin)
+            self.log(u"    앞선 실패에서 넘어온 자리입니다 - 이어서 실행은 "
+                     u"처음 실패한 '%s' (%s) 부터 합니다"
+                     % (self._name(first) if first else origin, origin))
+        self._note_failure(origin or node_id)
         return None
 
     def _run_chain(self, node_id, depth, resume=None):
@@ -1859,6 +1880,9 @@ class GraphEngine(Engine):
         내려간다. 한 번 쓰고 버린다 - 그 뒤로는 평범하게 흐른다.
         """
         guard = 0
+        # 바로 앞 노드가 실패해 실패 핀으로 넘어왔다면 그 잇달은 실패의 첫
+        # 노드. 노드 하나가 성공하면 끊긴다 (_fail_step 참고).
+        fallback_of = None
         while node_id:
             node = self.graph.node(node_id)
             if node is None:
@@ -1867,6 +1891,7 @@ class GraphEngine(Engine):
 
             step, inner = self._consume_resume(resume, node_id)
             resume = None
+            origin, fallback_of = fallback_of, None
 
             self._pause_point(node)
             self._spend(node_id)
@@ -1879,6 +1904,7 @@ class GraphEngine(Engine):
                 self.log(u"--  건너뜀 (사용 안 함): %s (%s)"
                          % (self._name(node), node.get("id")))
                 node_id = self.graph.target(node_id, graph_model.skip_pin(ntype))
+                fallback_of = origin    # 꺼 둔 노드는 없는 셈 친다
                 continue
 
             if ntype == "break":
@@ -1899,7 +1925,7 @@ class GraphEngine(Engine):
                     self.stats["failed"] += 1
                     failed = True
                 if failed:
-                    node_id = self._on_failure(node_id, node)
+                    node_id, fallback_of = self._fail_step(node_id, node, origin)
                     if node_id is None:
                         return ABORT
                     if node_id == END_OF_CHAIN:
@@ -1918,7 +1944,7 @@ class GraphEngine(Engine):
                 if status == BREAK:
                     return BREAK
                 if status == ABORT:
-                    node_id = self._on_failure(node_id, node)
+                    node_id, fallback_of = self._fail_step(node_id, node, origin)
                     if node_id is None:
                         return ABORT
                     if node_id == END_OF_CHAIN:
@@ -1933,7 +1959,7 @@ class GraphEngine(Engine):
                         resume=inner if step is not None
                                         and step.get("enter") == "call"
                                      else None):
-                    node_id = self._on_failure(node_id, node)
+                    node_id, fallback_of = self._fail_step(node_id, node, origin)
                     if node_id is None:
                         return ABORT
                     if node_id == END_OF_CHAIN:
@@ -1943,7 +1969,7 @@ class GraphEngine(Engine):
                 continue
 
             if not self._attempt(node):
-                node_id = self._on_failure(node_id, node)
+                node_id, fallback_of = self._fail_step(node_id, node, origin)
                 if node_id is None:
                     return ABORT
                 if node_id == END_OF_CHAIN:

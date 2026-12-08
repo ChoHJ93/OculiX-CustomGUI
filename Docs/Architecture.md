@@ -215,6 +215,7 @@ resolve_macro_ref → 하위 매크로 소유 검사(family_root, 파일 위치 
 * 실패하면 `_note_failure` 가 **가장 안쪽** 위치 하나를 `failed_at` 에 남기고, 루트가 `Logs\resume.json` 에 쓴다.
 * `--resume` 실행은 그 경로를 `_consume_resume` 으로 한 칸씩 따라 내려가 실패한 노드부터 다시 돈다.
 * 실패 핀이나 onFail=continue 로 넘어가면 `_forget_failure` 가 기록을 지운다.
+* 실패 핀으로 넘어간 노드가 곧바로 또 실패해 중단되면 `_fail_step` 이 넘겨 준 **처음 실패한 노드**(`_run_chain` 의 `fallback_of` → `origin`)를 남긴다. 노드 하나가 성공하면 끊긴다.
 
 ---
 

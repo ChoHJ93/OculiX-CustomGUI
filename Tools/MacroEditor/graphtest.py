@@ -1843,8 +1843,65 @@ check(u"복구된 실패가 아니라 나중의 진짜 실패 위치를 남긴�
       len(_frames) == 1 and _frames[0].get("node") == _ol["id"],
       u"%r" % (_frames,))
 
+# --- 'A 가 안 되면 B' 로 이은 자리에서 둘 다 실패하면 A 부터 이어서 한다.
+#     B 부터 하면 A 는 다시 해 보지 않는다 - 화면이 A 쪽으로 바뀌어 있어도
+#     B 만 찾다가 끝난다 (같은 자리에 글자만 다른 버튼 둘을 차례로 찾던 매크로).
+clear_resume()
+_flag_a = flag_path("first.flag")
+_flag_b = flag_path("second.flag")
+_g = graph_model.Graph(graph_model.blank(u"둘 중 하나"))
+_s = log_node(_g, "START")
+_fa = flag_node(_g, _flag_a, 240, 0)
+_fa["label"] = u"첫 번째 시도"
+_fb = flag_node(_g, _flag_b, 240, 200)
+_fb["label"] = u"두 번째 시도"
+_e = log_node(_g, "END", 480, 0)
+_g.entry = _s["id"]
+_g.connect(_s["id"], "next", _fa["id"])
+_g.connect(_fa["id"], graph_model.FAIL_PIN, _fb["id"])
+_g.connect(_fa["id"], "next", _e["id"])
+_g.connect(_fb["id"], "next", _e["id"])
+_either_path = save_graph(_g, "ResumeEither")
+_code, _lines, _text = run_graph_path(_either_path)
+_saved = read_resume()
+_frames = (_saved or {}).get("failedAt") or []
+check(u"실패 핀으로 넘어간 노드까지 실패하면 중단한다",
+      _code == 1 and marks(_lines) == ["START"],
+      u"exit=%s %r" % (_code, marks(_lines)))
+check(u"이어서 실행할 자리는 처음 실패한 노드다",
+      len(_frames) == 1 and _frames[0].get("node") == _fa["id"],
+      u"%r" % (_frames,))
+check(u"이어서 실행할 노드 이름도 처음 실패한 쪽이다",
+      (_saved or {}).get("failedName") == u"첫 번째 시도",
+      u"%r" % ((_saved or {}).get("failedName"),))
+check(u"어디부터 이어서 하는지 로그로 알린다",
+      u"처음 실패한 '첫 번째 시도'" in _text)
+
+# 화면이 첫 번째 쪽으로 바뀌었다 -> 이어서 하면 첫 번째에서 바로 성공한다
+io.open(_flag_a, "w").close()
+_code, _lines, _text = run_resume(_either_path)
+check(u"이어서 하면 처음 실패한 노드부터 다시 해 성공한다",
+      _code == 0 and marks(_lines) == ["END"],
+      u"exit=%s %r" % (_code, marks(_lines)))
+
+# 실패 핀으로 넘어간 뒤 한 노드라도 성공했으면 그 뒤의 실패는 그 자리가 남는다
+clear_resume()
+os.remove(_flag_a)
+_g = graph_model.Graph(graph_model.blank(u"복구 뒤 실패"))
+_fa = flag_node(_g, _flag_a, 0, 0)
+_mid = log_node(_g, "RECOVER", 240, 100)
+_fb = flag_node(_g, _flag_b, 480, 100)
+_g.entry = _fa["id"]
+_g.connect(_fa["id"], graph_model.FAIL_PIN, _mid["id"])
+_g.connect(_mid["id"], "next", _fb["id"])
+_code, _lines, _text = run_graph_path(save_graph(_g, "ResumeAfterRecover"))
+_frames = (read_resume() or {}).get("failedAt") or []
+check(u"복구 경로가 한 걸음이라도 나아갔으면 실제로 멈춘 노드를 남긴다",
+      len(_frames) == 1 and _frames[0].get("node") == _fb["id"],
+      u"%r" % (_frames,))
+
 # --- 다른 매크로의 기록 / 기록 없음은 거부
-#     (위에서 ResumeRecover 의 기록이 남아 있다)
+#     (위에서 ResumeAfterRecover 의 기록이 남아 있다)
 _code, _lines, _text = run_resume(_nest_path)
 check(u"다른 매크로의 기록은 거부한다",
       _code == 2 and u"다른 매크로의 것" in _text, u"exit=%s" % _code)
